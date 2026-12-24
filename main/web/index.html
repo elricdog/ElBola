@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="ca">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ElBola — Assistents de veu</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="layout">
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="logo">●</div>
+      <div><strong>ElBola</strong><span>jarvis-ball · ESP32-S3</span></div>
+    </div>
+    <nav>
+      <button data-page="dashboard" class="active">Tauler</button>
+      <button data-page="bluetooth">Bluetooth</button>
+      <button data-page="chat">Xat</button>
+      <button data-page="files">Fitxers</button>
+      <button data-page="plugins">Plugins</button>
+      <button data-page="config">Configuració</button>
+    </nav>
+    <div class="side-foot" id="sideStatus">Connectant…</div>
+  </aside>
+
+  <main>
+    <!-- DASHBOARD -->
+    <section id="page-dashboard" class="page active">
+      <h1>Tauler</h1>
+      <div class="cards" id="deviceCards"></div>
+      <div class="panel">
+        <h2>Accés ràpid</h2>
+        <p>La secció <strong>Bluetooth</strong> permet escanejar, connectar i explorar dispositius BLE. La resta de mòduls (xat, fitxers, plugins) s'activaran en les fases següents.</p>
+        <button onclick="showPage('bluetooth')">Anar a Bluetooth →</button>
+      </div>
+    </section>
+
+    <!-- BLUETOOTH -->
+    <section id="page-bluetooth" class="page">
+      <h1>Bluetooth</h1>
+      <div class="banner warn">
+        <strong>Bluetooth LE (BLE) només.</strong> L'ESP32-S3 no té Bluetooth Classic (BR/EDR): els auriculars
+        A2DP/HFP no es poden connectar directament. Per a àudio clàssic caldrà un mòdul extern (fase de maquinari).
+        LE Audio: <span id="leAudioNote">pendent de validació</span>.
+      </div>
+
+      <div class="cards" id="bleCards"></div>
+
+      <div class="panel">
+        <div class="panel-head">
+          <h2>Dispositius BLE</h2>
+          <div>
+            <label>Durada (ms)
+              <input id="scanDuration" type="number" value="10000" min="1000" max="60000" step="1000">
+            </label>
+            <button id="btnScan" class="primary">Escanejar</button>
+            <button id="btnStopScan">Aturar</button>
+          </div>
+        </div>
+        <div id="bleStateLine" class="muted">Prem «Escanejar» per cercar dispositius BLE.</div>
+        <table id="bleTable" hidden>
+          <thead><tr><th>Nom</th><th>Adreça</th><th>RSSI</th><th>Connectable</th><th></th></tr></thead>
+          <tbody></tbody>
+        </table>
+        <div id="bleEmpty" class="muted">Encara no hi ha resultats d'escaneig.</div>
+      </div>
+
+      <div class="panel" id="connectedPanel" hidden>
+        <div class="panel-head">
+          <h2>Dispositiu connectat</h2>
+          <button id="btnDisconnect" class="danger">Desconnectar</button>
+        </div>
+        <p id="connectedInfo" class="muted"></p>
+        <h3>Serveis GATT</h3>
+        <div id="servicesList" class="muted">Descobrint serveis…</div>
+      </div>
+
+      <div class="panel">
+        <h2>Configuració Bluetooth</h2>
+        <label class="check"><input id="cfgBleEnabled" type="checkbox"> Bluetooth activat</label>
+        <label class="check"><input id="cfgBleAdvertise" type="checkbox"> Publicitar com a «ElBola» (ser detectable)</label>
+        <label>Durada d'escaneig per defecte (ms)
+          <input id="cfgScanDuration" type="number" min="1000" max="60000" step="1000">
+        </label>
+        <button id="btnSaveBle" class="primary">Desar configuració Bluetooth</button>
+        <p id="bleSaveMsg" class="muted"></p>
+      </div>
+    </section>
+
+    <!-- CHAT -->
+    <section id="page-chat" class="page">
+      <h1>Xat</h1>
+      <div class="panel empty">El xat sincronitzat veu ↔ web s'activarà a la Fase 2 (STT + LLM + TTS amb l'endpoint OpenAI-compatible).</div>
+    </section>
+
+    <!-- FILES -->
+    <section id="page-files" class="page">
+      <h1>Fitxers</h1>
+      <div class="panel empty">El gestor de fitxers CRUD del dispositiu (webdata) s'activarà a la Fase 4.</div>
+    </section>
+
+    <!-- PLUGINS -->
+    <section id="page-plugins" class="page">
+      <h1>Plugins</h1>
+      <div class="panel empty">Els plugins en pestanyes iframe amb pont MCP s'activaran a la Fase 6.</div>
+    </section>
+
+    <!-- CONFIG -->
+    <section id="page-config" class="page">
+      <h1>Configuració</h1>
+      <div class="panel">
+        <h2>WiFi</h2>
+        <label>SSID <input id="cfgWifiSsid" type="text" autocomplete="off"></label>
+        <label>Contrasenya <input id="cfgWifiPass" type="password" autocomplete="off"></label>
+        <p class="muted">Després de desar, reinicia el dispositiu per aplicar el canvi de WiFi.</p>
+      </div>
+      <div class="panel">
+        <h2>Endpoint OpenAI-compatible</h2>
+        <label>URL base <input id="cfgEndpoint" type="url"></label>
+        <label>Clau API <input id="cfgApiKey" type="password" autocomplete="off" placeholder="(buit = sense canvi)"></label>
+        <label>Model LLM <input id="cfgLlmModel" type="text"></label>
+        <label>Model STT <input id="cfgSttModel" type="text"></label>
+        <label>Idioma STT <input id="cfgSttLang" type="text" value="ca"></label>
+        <label>Veu TTS (català) <input id="cfgTtsVoice" type="text"></label>
+        <button id="btnSaveConfig" class="primary">Desar configuració</button>
+        <p id="configMsg" class="muted"></p>
+      </div>
+    </section>
+  </main>
+</div>
+<script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,23 @@
+idf_component_register(
+    SRCS
+        "main.c"
+        "config_store.c"
+        "wifi_manager.c"
+        "ble_manager.c"
+        "web_server.c"
+    EMBED_TXTFILES
+        "web/index.html"
+        "web/app.js"
+        "web/style.css"
+    INCLUDE_DIRS "."
+    REQUIRES
+        esp_http_server
+        esp_wifi
+        esp_netif
+        esp_event
+        nvs_flash
+        bt
+        esp_psram
+        json
+        mdns
+)

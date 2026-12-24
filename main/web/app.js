@@ -1,0 +1,178 @@
+/* ElBola web — català. Punt 7: Bluetooth BLE. */
+const $ = (sel) => document.querySelector(sel);
+const $$ = (sel) => [...document.querySelectorAll(sel)];
+
+function showPage(name) {
+  $$('.page').forEach(p => p.classList.toggle('active', p.id === 'page-' + name));
+  $$('nav button').forEach(b => b.classList.toggle('active', b.dataset.page === name));
+  if (name === 'bluetooth') refreshBle();
+  if (name === 'dashboard') refreshDashboard();
+  if (name === 'config') loadConfig();
+}
+$$('nav button').forEach(b => b.addEventListener('click', () => showPage(b.dataset.page)));
+
+async function api(path, options = {}) {
+  const res = await fetch(path, {
+    headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
+    ...options,
+  });
+  if (!res.ok) throw new Error(`${path} -> ${res.status}`);
+  return res.json();
+}
+
+function card(label, value) {
+  return `<div class="card"><div class="label">${label}</div><div class="value">${value}</div></div>`;
+}
+
+async function refreshDashboard() {
+  try {
+    const d = await api('/api/device/info');
+    $('#deviceCards').innerHTML =
+      card('IP', d.wifi_ip) + card('WiFi', d.wifi_connected ? `Connectat (${d.wifi_rssi} dBm)` : 'Hotspot') +
+      card('Heap lliure', `${Math.round(d.free_heap / 1024)} KB`) +
+      card('PSRAM', `${Math.round(d.psram_bytes / 1024 / 1024)} MB`) +
+      card('Uptime', `${d.uptime_s}s`) + card('Firmware', d.firmware);
+    $('#sideStatus').textContent = `En línia · ${d.wifi_ip} · ${d.mac}`;
+  } catch (e) {
+    $('#deviceCards').innerHTML = card('Estat', 'Sense resposta del dispositiu');
+  }
+}
+
+async function refreshBle() {
+  try {
+    const s = await api('/api/ble/status');
+    $('#bleCards').innerHTML =
+      card('Estat', s.state) + card('Activat', s.enabled ? 'Sí' : 'No') +
+      card('Adreça pròpia', s.own_address) + card('Publicitat', s.advertising ? 'Activa' : 'Inactiva') +
+      card('Connectat', s.connected ? s.connected_address : '—') +
+      card('Dispositius', s.device_count);
+    $('#leAudioNote').textContent = s.le_audio_supported ? 'suportat' : (s.le_audio_note || 'pendent');
+    const connected = $('#connectedPanel');
+    if (s.connected) {
+      connected.hidden = false;
+      $('#connectedInfo').textContent = `${s.connected_name || '(sense nom)'} · ${s.connected_address}`;
+      loadServices();
+    } else {
+      connected.hidden = true;
+    }
+    $('#btnScan').disabled = s.state === 'scanning';
+    $('#btnStopScan').disabled = s.state !== 'scanning';
+    $('#bleStateLine').textContent =
+      s.state === 'scanning' ? 'Escanejant dispositius BLE…' :
+      s.state === 'connecting' ? 'Connectant…' :
+      s.state === 'connected' ? 'Connectat.' : 'Prem «Escanejar» per cercar dispositius BLE.';
+    if (s.state !== 'scanning') loadDevices();
+  } catch (e) {
+    $('#bleCards').innerHTML = card('Estat', 'BLE no disponible');
+  }
+}
+
+async function loadDevices() {
+  try {
+    const { devices } = await api('/api/ble/devices');
+    const tbody = $('#bleTable tbody');
+    tbody.innerHTML = '';
+    devices.forEach(d => {
+      const tr = document.createElement('tr');
+      tr.innerHTML = `<td>${d.name || '(sense nom)'}</td><td>${d.address}</td><td>${d.rssi} dBm</td><td>${d.connectable ? 'Sí' : 'No'}</td>`;
+      const td = document.createElement('td');
+      const btn = document.createElement('button');
+      btn.textContent = 'Connectar';
+      btn.disabled = !d.connectable;
+      btn.addEventListener('click', () => connectDevice(d.address));
+      td.appendChild(btn);
+      tr.appendChild(td);
+      tbody.appendChild(tr);
+    });
+    $('#bleTable').hidden = devices.length === 0;
+    $('#bleEmpty').hidden = devices.length > 0;
+  } catch (e) { /* la llista es reintenta al següent refresc */ }
+}
+
+async function loadServices() {
+  try {
+    const { services } = await api('/api/ble/services');
+    const el = $('#servicesList');
+    if (!services.length) { el.textContent = 'Sense serveis descoberts encara.'; return; }
+    el.innerHTML = services.map(s => `
+      <div class="svc"><code>${s.uuid}</code> <span class="muted">(hdl ${s.start_hdl}–${s.end_hdl})</span>
+        ${s.characteristics.map(c => `<div class="chr">↳ <code>${c.uuid}</code> · val_handle ${c.val_handle} · props ${c.props}</div>`).join('')}
+      </div>`).join('');
+  } catch (e) { $('#servicesList').textContent = 'No s\'han pogut carregar els serveis.'; }
+}
+
+async function connectDevice(address) {
+  try {
+    await api('/api/ble/connect', { method: 'POST', body: JSON.stringify({ address }) });
+    $('#bleStateLine').textContent = `Connectant a ${address}…`;
+    setTimeout(refreshBle, 1500);
+  } catch (e) { alert('No s\'ha pogut iniciar la connexió: ' + e.message); }
+}
+
+$('#btnScan').addEventListener('click', async () => {
+  const duration = parseInt($('#scanDuration').value, 10) || 10000;
+  try {
+    await api('/api/ble/scan', { method: 'POST', body: JSON.stringify({ duration_ms: duration }) });
+    $('#bleStateLine').textContent = 'Escanejant dispositius BLE…';
+    $('#btnScan').disabled = true; $('#btnStopScan').disabled = false;
+    setTimeout(() => { refreshBle(); loadDevices(); }, duration + 400);
+  } catch (e) { alert('Escaneig fallit: ' + e.message); }
+});
+
+$('#btnStopScan').addEventListener('click', async () => {
+  try { await api('/api/ble/stop_scan', { method: 'POST' }); } catch (e) {}
+  refreshBle();
+});
+
+$('#btnDisconnect').addEventListener('click', async () => {
+  try { await api('/api/ble/disconnect', { method: 'POST' }); } catch (e) {}
+  refreshBle();
+});
+
+async function loadConfig() {
+  try {
+    const c = await api('/api/config');
+    $('#cfgWifiSsid').value = c.wifi_ssid || '';
+    $('#cfgEndpoint').value = c.endpoint_url || '';
+    $('#cfgLlmModel').value = c.llm_model || '';
+    $('#cfgSttModel').value = c.stt_model || '';
+    $('#cfgSttLang').value = c.stt_language || 'ca';
+    $('#cfgTtsVoice').value = c.tts_voice || '';
+    $('#cfgBleEnabled').checked = !!c.ble_enabled;
+    $('#cfgBleAdvertise').checked = !!c.ble_advertise;
+    $('#cfgScanDuration').value = c.ble_scan_duration_ms || 10000;
+  } catch (e) { $('#configMsg').textContent = 'No s\'ha pogut carregar la configuració.'; }
+}
+
+$('#btnSaveBle').addEventListener('click', async () => {
+  try {
+    await api('/api/config', { method: 'POST', body: JSON.stringify({
+      ble_enabled: $('#cfgBleEnabled').checked,
+      ble_advertise: $('#cfgBleAdvertise').checked,
+      ble_scan_duration_ms: parseInt($('#cfgScanDuration').value, 10) || 10000,
+    })});
+    $('#bleSaveMsg').textContent = 'Configuració Bluetooth desada.';
+    refreshBle();
+  } catch (e) { $('#bleSaveMsg').textContent = 'Error en desar: ' + e.message; }
+});
+
+$('#btnSaveConfig').addEventListener('click', async () => {
+  const body = {
+    wifi_ssid: $('#cfgWifiSsid').value,
+    wifi_pass: $('#cfgWifiPass').value,
+    endpoint_url: $('#cfgEndpoint').value,
+    llm_model: $('#cfgLlmModel').value,
+    stt_model: $('#cfgSttModel').value,
+    stt_language: $('#cfgSttLang').value,
+    tts_voice: $('#cfgTtsVoice').value,
+  };
+  if ($('#cfgApiKey').value) body.api_key = $('#cfgApiKey').value;
+  try {
+    await api('/api/config', { method: 'POST', body: JSON.stringify(body) });
+    $('#configMsg').textContent = 'Configuració desada. Reinicia el dispositiu per aplicar el canvi de WiFi.';
+    $('#cfgApiKey').value = '';
+  } catch (e) { $('#configMsg').textContent = 'Error en desar: ' + e.message; }
+});
+
+refreshDashboard();
+setInterval(() => { if ($('#page-bluetooth').classList.contains('active')) refreshBle(); }, 5000);

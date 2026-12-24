@@ -1,0 +1,61 @@
+:root {
+  --bg: #0e1116; --panel: #171c24; --panel2: #1f2631; --text: #e8edf3;
+  --muted: #9aa7b8; --accent: #ffb020; --accent2: #4cc2ff; --danger: #ff5a5a;
+  --border: #2a3342; --radius: 12px;
+}
+* { box-sizing: border-box; }
+body { margin: 0; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+       background: var(--bg); color: var(--text); }
+.layout { display: grid; grid-template-columns: 240px 1fr; min-height: 100vh; }
+.sidebar { background: #0a0d11; border-right: 1px solid var(--border); padding: 20px 14px;
+           display: flex; flex-direction: column; gap: 18px; position: sticky; top: 0; height: 100vh; }
+.brand { display: flex; gap: 10px; align-items: center; }
+.brand .logo { width: 34px; height: 34px; border-radius: 50%; background: var(--accent);
+               color: #111; display: grid; place-items: center; font-size: 18px; }
+.brand span { display: block; color: var(--muted); font-size: 12px; }
+nav { display: flex; flex-direction: column; gap: 6px; }
+nav button { text-align: left; background: transparent; color: var(--muted); border: 0;
+             padding: 10px 12px; border-radius: 8px; cursor: pointer; font-size: 15px; }
+nav button:hover { background: var(--panel2); color: var(--text); }
+nav button.active { background: var(--accent); color: #111; font-weight: 700; }
+.side-foot { margin-top: auto; color: var(--muted); font-size: 12px; }
+main { padding: 28px; max-width: 1100px; }
+h1 { margin: 0 0 18px; }
+h2 { margin: 0 0 12px; }
+h3 { margin: 18px 0 8px; }
+.cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 12px; margin-bottom: 16px; }
+.card { background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius); padding: 14px; }
+.card .label { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .05em; }
+.card .value { font-size: 20px; font-weight: 700; margin-top: 6px; word-break: break-all; }
+.panel { background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius);
+         padding: 18px; margin-bottom: 16px; }
+.panel-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
+.panel.empty { color: var(--muted); }
+.banner { border-radius: var(--radius); padding: 14px 16px; margin-bottom: 16px; border: 1px solid var(--border); }
+.banner.warn { background: #2a2110; border-color: #6b5410; }
+.muted { color: var(--muted); }
+button { background: var(--panel2); color: var(--text); border: 1px solid var(--border);
+         padding: 9px 14px; border-radius: 8px; cursor: pointer; font-size: 14px; }
+button:hover { border-color: var(--accent2); }
+button.primary { background: var(--accent); color: #111; border-color: var(--accent); font-weight: 700; }
+button.danger { background: var(--danger); color: #fff; border-color: var(--danger); }
+button:disabled { opacity: .5; cursor: not-allowed; }
+label { display: block; margin: 10px 0; font-size: 14px; color: var(--muted); }
+label input { display: block; width: 100%; margin-top: 5px; padding: 9px 11px; border-radius: 8px;
+              border: 1px solid var(--border); background: #0d1117; color: var(--text); font-size: 15px; }
+label.check { display: flex; align-items: center; gap: 8px; color: var(--text); }
+label.check input { width: auto; margin: 0; }
+table { width: 100%; border-collapse: collapse; margin-top: 12px; }
+th, td { text-align: left; padding: 9px 10px; border-bottom: 1px solid var(--border); font-size: 14px; }
+th { color: var(--muted); }
+tr:hover td { background: var(--panel2); }
+.svc { background: var(--panel2); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; margin: 8px 0; }
+.svc code { color: var(--accent2); }
+.chr { margin: 4px 0 4px 18px; font-size: 13px; color: var(--muted); }
+.page { display: none; }
+.page.active { display: block; }
+@media (max-width: 760px) {
+  .layout { grid-template-columns: 1fr; }
+  .sidebar { position: static; height: auto; }
+  nav { flex-direction: row; flex-wrap: wrap; }
+}
