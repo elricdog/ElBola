@@ -14,12 +14,12 @@
 
 static const char *TAG = "web_server";
 
-extern const uint8_t _binary_web_index_html_start[] asm("_binary_web_index_html_start");
-extern const uint8_t _binary_web_index_html_end[] asm("_binary_web_index_html_end");
-extern const uint8_t _binary_web_app_js_start[] asm("_binary_web_app_js_start");
-extern const uint8_t _binary_web_app_js_end[] asm("_binary_web_app_js_end");
-extern const uint8_t _binary_web_style_css_start[] asm("_binary_web_style_css_start");
-extern const uint8_t _binary_web_style_css_end[] asm("_binary_web_style_css_end");
+extern const uint8_t _binary_index_html_start[] asm("_binary_index_html_start");
+extern const uint8_t _binary_index_html_end[] asm("_binary_index_html_end");
+extern const uint8_t _binary_app_js_start[] asm("_binary_app_js_start");
+extern const uint8_t _binary_app_js_end[] asm("_binary_app_js_end");
+extern const uint8_t _binary_style_css_start[] asm("_binary_style_css_start");
+extern const uint8_t _binary_style_css_end[] asm("_binary_style_css_end");
 
 static httpd_handle_t s_server = NULL;
 
@@ -36,20 +36,20 @@ static esp_err_t send_json(httpd_req_t *req, const char *json) {
 }
 
 static esp_err_t handle_root(httpd_req_t *req) {
-    return send_embedded(req, _binary_web_index_html_start, _binary_web_index_html_end, "text/html; charset=utf-8");
+    return send_embedded(req, _binary_index_html_start, _binary_index_html_end, "text/html; charset=utf-8");
 }
 static esp_err_t handle_app_js(httpd_req_t *req) {
-    return send_embedded(req, _binary_web_app_js_start, _binary_web_app_js_end, "application/javascript; charset=utf-8");
+    return send_embedded(req, _binary_app_js_start, _binary_app_js_end, "application/javascript; charset=utf-8");
 }
 static esp_err_t handle_style_css(httpd_req_t *req) {
-    return send_embedded(req, _binary_web_style_css_start, _binary_web_style_css_end, "text/css; charset=utf-8");
+    return send_embedded(req, _binary_style_css_start, _binary_style_css_end, "text/css; charset=utf-8");
 }
 
 static esp_err_t handle_device_info(httpd_req_t *req) {
     esp_chip_info_t chip;
     esp_chip_info(&chip);
     uint8_t mac[6];
-    esp_read_mac(mac, ESP_MAC_WIFI_STA, 0);
+    esp_read_mac(mac, ESP_MAC_WIFI_STA);
     char ip[16];
     wifi_manager_get_ip(ip, sizeof(ip));
     char buf[1024];
@@ -59,7 +59,7 @@ static esp_err_t handle_device_info(httpd_req_t *req) {
         "\"psram_bytes\":%u,\"free_heap\":%u,\"min_free_heap\":%u,"
         "\"uptime_s\":%lld,\"firmware\":\"elbola 0.1.0-ble\","
         "\"wifi_mode\":%d,\"wifi_connected\":%s,\"wifi_ip\":\"%s\",\"wifi_rssi\":%d}",
-        chip.cores, chip.revision[0], chip.revision[1],
+        chip.cores, chip.revision / 100, chip.revision % 100,
         mac[0], mac[1], mac[2], mac[3], mac[4], mac[5],
         (unsigned)esp_psram_get_size(), (unsigned)esp_get_free_heap_size(),
         (unsigned)esp_get_minimum_free_heap_size(),
@@ -87,10 +87,10 @@ static esp_err_t handle_config_get(httpd_req_t *req) {
 static esp_err_t handle_config_post(httpd_req_t *req) {
     char body[2048];
     int len = httpd_req_recv(req, body, sizeof(body) - 1);
-    if (len <= 0) return httpd_resp_send_err(req, HTTPD_RESP_ERR_REQ_TOO_LONG, "Cos buit");
+    if (len <= 0) return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Cos buit");
     body[len] = '\0';
     cJSON *root = cJSON_Parse(body);
-    if (!root) return httpd_resp_send_err(req, HTTPD_RESP_ERR_BAD_REQUEST, "JSON invalid");
+    if (!root) return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "JSON invalid");
     elbola_config_t cfg;
     config_store_get(&cfg);
     cJSON *item;
@@ -113,7 +113,7 @@ static esp_err_t handle_config_post(httpd_req_t *req) {
     #undef GET_BOOL
     cJSON_Delete(root);
     esp_err_t err = config_store_set(&cfg);
-    if (err != ESP_OK) return httpd_resp_send_err(req, HTTPD_RESP_ERR_INTERNAL_SERVER_ERROR, "No s'ha pogut guardar");
+    if (err != ESP_OK) return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "No s'ha pogut guardar");
     ble_manager_set_enabled(cfg.ble_enabled);
     return send_json(req, "{\"ok\":true}");
 }
@@ -121,22 +121,28 @@ static esp_err_t handle_config_post(httpd_req_t *req) {
 static esp_err_t handle_ble_status(httpd_req_t *req) {
     char buf[1024];
     if (ble_manager_status_json(buf, sizeof(buf)) != ESP_OK)
-        return httpd_resp_send_err(req, HTTPD_RESP_ERR_INTERNAL_SERVER_ERROR, "BLE no disponible");
+        return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "BLE no disponible");
     return send_json(req, buf);
 }
 
 static esp_err_t handle_ble_devices(httpd_req_t *req) {
-    char buf[8192];
-    if (ble_manager_devices_json(buf, sizeof(buf)) != ESP_OK)
-        return httpd_resp_send_err(req, HTTPD_RESP_ERR_INTERNAL_SERVER_ERROR, "BLE no disponible");
-    return send_json(req, buf);
+    char *buf = malloc(8192);
+    if (!buf) return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Sense memòria");
+    esp_err_t err = ble_manager_devices_json(buf, 8192);
+    if (err != ESP_OK) { free(buf); return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "BLE no disponible"); }
+    esp_err_t send_err = send_json(req, buf);
+    free(buf);
+    return send_err;
 }
 
 static esp_err_t handle_ble_services(httpd_req_t *req) {
-    char buf[8192];
-    if (ble_manager_services_json(buf, sizeof(buf)) != ESP_OK)
-        return httpd_resp_send_err(req, HTTPD_RESP_ERR_INTERNAL_SERVER_ERROR, "BLE no disponible");
-    return send_json(req, buf);
+    char *buf = malloc(8192);
+    if (!buf) return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Sense memòria");
+    esp_err_t err = ble_manager_services_json(buf, 8192);
+    if (err != ESP_OK) { free(buf); return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "BLE no disponible"); }
+    esp_err_t send_err = send_json(req, buf);
+    free(buf);
+    return send_err;
 }
 
 static esp_err_t handle_ble_scan(httpd_req_t *req) {
@@ -153,39 +159,39 @@ static esp_err_t handle_ble_scan(httpd_req_t *req) {
         }
     }
     esp_err_t err = ble_manager_start_scan(duration);
-    if (err != ESP_OK) return httpd_resp_send_err(req, HTTPD_RESP_ERR_INTERNAL_SERVER_ERROR, "Escaneig fallit");
+    if (err != ESP_OK) return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Escaneig fallit");
     return send_json(req, "{\"ok\":true,\"scanning\":true}");
 }
 
 static esp_err_t handle_ble_stop_scan(httpd_req_t *req) {
     (void)httpd_req_recv(req, NULL, 0);
     esp_err_t err = ble_manager_stop_scan();
-    if (err != ESP_OK) return httpd_resp_send_err(req, HTTPD_RESP_ERR_INTERNAL_SERVER_ERROR, "Atura d'escaneig fallit");
+    if (err != ESP_OK) return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Atura d'escaneig fallit");
     return send_json(req, "{\"ok\":true,\"scanning\":false}");
 }
 
 static esp_err_t handle_ble_connect(httpd_req_t *req) {
     char body[256];
     int len = httpd_req_recv(req, body, sizeof(body) - 1);
-    if (len <= 0) return httpd_resp_send_err(req, HTTPD_RESP_ERR_BAD_REQUEST, "Cos buit");
+    if (len <= 0) return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Cos buit");
     body[len] = '\0';
     cJSON *root = cJSON_Parse(body);
-    if (!root) return httpd_resp_send_err(req, HTTPD_RESP_ERR_BAD_REQUEST, "JSON invalid");
+    if (!root) return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "JSON invalid");
     cJSON *addr = cJSON_GetObjectItem(root, "address");
-    if (!cJSON_IsString(addr) || !addr->valuestring) { cJSON_Delete(root); return httpd_resp_send_err(req, HTTPD_RESP_ERR_BAD_REQUEST, "Falta address"); }
+    if (!cJSON_IsString(addr) || !addr->valuestring) { cJSON_Delete(root); return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Falta address"); }
     char addr_copy[18];
     strncpy(addr_copy, addr->valuestring, sizeof(addr_copy) - 1);
     addr_copy[sizeof(addr_copy) - 1] = '\0';
     cJSON_Delete(root);
     esp_err_t err = ble_manager_connect(addr_copy);
-    if (err != ESP_OK) return httpd_resp_send_err(req, HTTPD_RESP_ERR_INTERNAL_SERVER_ERROR, "Connexió fallida");
+    if (err != ESP_OK) return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Connexió fallida");
     return send_json(req, "{\"ok\":true,\"connecting\":true}");
 }
 
 static esp_err_t handle_ble_disconnect(httpd_req_t *req) {
     (void)httpd_req_recv(req, NULL, 0);
     esp_err_t err = ble_manager_disconnect();
-    if (err != ESP_OK) return httpd_resp_send_err(req, HTTPD_RESP_ERR_INTERNAL_SERVER_ERROR, "Desconnexió fallida");
+    if (err != ESP_OK) return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Desconnexió fallida");
     return send_json(req, "{\"ok\":true}");
 }
 
@@ -197,6 +203,7 @@ esp_err_t web_server_start(void) {
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
     cfg.server_port = 80;
     cfg.max_open_sockets = 7;
+    cfg.max_uri_handlers = 20;
     cfg.lru_purge_enable = true;
     cfg.stack_size = 8192;
     ESP_ERROR_CHECK(httpd_start(&s_server, &cfg));

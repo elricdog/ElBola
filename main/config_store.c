@@ -19,7 +19,7 @@ static void config_defaults(elbola_config_t *cfg) {
     cfg->ble_scan_duration_ms = 10000;
 }
 
-static esp_err_t nvs_get_str(nvs_handle_t h, const char *key, char *out, size_t len) {
+static esp_err_t nvs_get_str_safe(nvs_handle_t h, const char *key, char *out, size_t len) {
     size_t required = len;
     esp_err_t err = nvs_get_str(h, key, out, &required);
     if (err == ESP_ERR_NVS_NOT_FOUND) { out[0] = '\0'; return ESP_OK; }
@@ -39,7 +39,7 @@ esp_err_t config_store_init(void) {
     nvs_handle_t h;
     if (nvs_open(NS, NVS_READONLY, &h) == ESP_OK) {
         char probe[8];
-        if (nvs_get_str(h, "endpoint_url", probe, sizeof(probe)) != ESP_OK) {
+        if (nvs_get_str_safe(h, "endpoint_url", probe, sizeof(probe)) != ESP_OK) {
             nvs_close(h);
             return config_store_set(&cfg);
         }
@@ -54,14 +54,14 @@ esp_err_t config_store_get(elbola_config_t *cfg) {
     nvs_handle_t h;
     esp_err_t err = nvs_open(NS, NVS_READONLY, &h);
     if (err != ESP_OK) return err;
-    nvs_get_str(h, "wifi_ssid", cfg->wifi_ssid, sizeof(cfg->wifi_ssid));
-    nvs_get_str(h, "wifi_pass", cfg->wifi_pass, sizeof(cfg->wifi_pass));
-    nvs_get_str(h, "endpoint_url", cfg->endpoint_url, sizeof(cfg->endpoint_url));
-    nvs_get_str(h, "api_key", cfg->api_key, sizeof(cfg->api_key));
-    nvs_get_str(h, "llm_model", cfg->llm_model, sizeof(cfg->llm_model));
-    nvs_get_str(h, "stt_model", cfg->stt_model, sizeof(cfg->stt_model));
-    nvs_get_str(h, "stt_language", cfg->stt_language, sizeof(cfg->stt_language));
-    nvs_get_str(h, "tts_voice", cfg->tts_voice, sizeof(cfg->tts_voice));
+    nvs_get_str_safe(h, "wifi_ssid", cfg->wifi_ssid, sizeof(cfg->wifi_ssid));
+    nvs_get_str_safe(h, "wifi_pass", cfg->wifi_pass, sizeof(cfg->wifi_pass));
+    nvs_get_str_safe(h, "endpoint_url", cfg->endpoint_url, sizeof(cfg->endpoint_url));
+    nvs_get_str_safe(h, "api_key", cfg->api_key, sizeof(cfg->api_key));
+    nvs_get_str_safe(h, "llm_model", cfg->llm_model, sizeof(cfg->llm_model));
+    nvs_get_str_safe(h, "stt_model", cfg->stt_model, sizeof(cfg->stt_model));
+    nvs_get_str_safe(h, "stt_language", cfg->stt_language, sizeof(cfg->stt_language));
+    nvs_get_str_safe(h, "tts_voice", cfg->tts_voice, sizeof(cfg->tts_voice));
     uint8_t v;
     if (nvs_get_u8(h, "ble_enabled", &v) == ESP_OK) cfg->ble_enabled = v != 0;
     if (nvs_get_u8(h, "ble_advertise", &v) == ESP_OK) cfg->ble_advertise = v != 0;
@@ -69,6 +69,12 @@ esp_err_t config_store_get(elbola_config_t *cfg) {
     if (nvs_get_u32(h, "ble_scan_duration_ms", &u) == ESP_OK && u >= 1000 && u <= 60000)
         cfg->ble_scan_duration_ms = u;
     nvs_close(h);
+    /* Fall back to defaults for fields left empty by older firmware. */
+    if (!cfg->endpoint_url[0]) snprintf(cfg->endpoint_url, sizeof(cfg->endpoint_url), "%s", ELBOLA_DEFAULT_ENDPOINT);
+    if (!cfg->llm_model[0]) snprintf(cfg->llm_model, sizeof(cfg->llm_model), "%s", ELBOLA_DEFAULT_LLM_MODEL);
+    if (!cfg->stt_model[0]) snprintf(cfg->stt_model, sizeof(cfg->stt_model), "%s", ELBOLA_DEFAULT_STT_MODEL);
+    if (!cfg->stt_language[0]) snprintf(cfg->stt_language, sizeof(cfg->stt_language), "%s", ELBOLA_DEFAULT_STT_LANGUAGE);
+    if (!cfg->tts_voice[0]) snprintf(cfg->tts_voice, sizeof(cfg->tts_voice), "%s", ELBOLA_DEFAULT_TTS_VOICE);
     return ESP_OK;
 }
 

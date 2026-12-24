@@ -2,18 +2,21 @@
 #include <string.h>
 #include <stdio.h>
 #include "esp_log.h"
-#include "esp_mac.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "nimble/nimble_port.h"
 #include "nimble/nimble_port_freertos.h"
 #include "host/ble_hs.h"
+#include "host/ble_hs_id.h"
 #include "host/ble_gap.h"
-#include "host/ble_gattc.h"
+#include "host/ble_gatt.h"
+#include "host/ble_hs_hci.h"
 #include "services/gap/ble_svc_gap.h"
 #include "services/gatt/ble_svc_gatt.h"
 #include "config_store.h"
+
+void ble_store_config_init(void);
 
 static const char *TAG = "ble_manager";
 
@@ -27,7 +30,6 @@ typedef struct {
     uint8_t addr_type;
     int8_t rssi;
     char name[32];
-    uint32_t last_seen_ms;
     bool connectable;
 } ble_device_t;
 
@@ -54,6 +56,7 @@ static int s_device_count = 0;
 static uint16_t s_conn_handle = BLE_HS_CONN_HANDLE_NONE;
 static char s_connected_addr[18] = {0};
 static char s_connected_name[32] = {0};
+static char s_pending_addr[18] = {0};
 static ble_service_t s_services[MAX_SERVICES];
 static int s_service_count = 0;
 static bool s_host_ready = false;
@@ -78,9 +81,9 @@ static void json_escape(const char *in, char *out, size_t len) {
     out[o] = '\0';
 }
 
-static void parse_adv_name(const struct ble_gap_event_disc *disc, ble_device_t *dev) {
+static void parse_adv_name(const struct ble_gap_disc_desc *disc, ble_device_t *dev) {
     const uint8_t *data = disc->data;
-    size_t len = disc->length;
+    size_t len = disc->length_data;
     size_t i = 0;
     while (i + 1 < len) {
         uint8_t field_len = data[i];
@@ -97,15 +100,16 @@ static void parse_adv_name(const struct ble_gap_event_disc *disc, ble_device_t *
     }
 }
 
-static void upsert_device(const struct ble_gap_event_disc *disc) {
+static void upsert_device(const struct ble_gap_disc_desc *disc) {
+    bool connectable = (disc->event_type == BLE_HCI_ADV_RPT_EVTYPE_ADV_IND ||
+                        disc->event_type == BLE_HCI_ADV_RPT_EVTYPE_DIR_IND);
     xSemaphoreTake(s_mutex, pdMS_TO_TICKS(100));
     for (int i = 0; i < s_device_count; i++) {
         if (addr_equal(s_devices[i].addr, disc->addr.val)) {
             s_devices[i].rssi = disc->rssi;
-            s_devices[i].addr_type = disc->addr_type;
-            s_devices[i].connectable = disc->disc_evt_props & BLE_GAP_DISC_EVT_PROP_CONNECTABLE;
+            s_devices[i].addr_type = disc->addr.type;
+            s_devices[i].connectable = connectable;
             if (s_devices[i].name[0] == '\0') parse_adv_name(disc, &s_devices[i]);
-            s_devices[i].last_seen_ms = xTaskGetTickCount() * portTICK_PERIOD_MS;
             xSemaphoreGive(s_mutex);
             return;
         }
@@ -114,11 +118,10 @@ static void upsert_device(const struct ble_gap_event_disc *disc) {
         ble_device_t *d = &s_devices[s_device_count++];
         memset(d, 0, sizeof(*d));
         memcpy(d->addr, disc->addr.val, 6);
-        d->addr_type = disc->addr_type;
+        d->addr_type = disc->addr.type;
         d->rssi = disc->rssi;
         d->valid = true;
-        d->connectable = disc->disc_evt_props & BLE_GAP_DISC_EVT_PROP_CONNECTABLE;
-        d->last_seen_ms = xTaskGetTickCount() * portTICK_PERIOD_MS;
+        d->connectable = connectable;
         parse_adv_name(disc, d);
         char addr_str[18];
         ble_addr_to_str(d->addr, addr_str, sizeof(addr_str));
@@ -146,80 +149,86 @@ static void stop_advertising(void) {
     }
 }
 
-static void discover_services(uint16_t conn_handle) {
-    int rc = ble_gattc_disc_all_svcs(conn_handle, ble_gattc_event, NULL);
-    if (rc != 0) ESP_LOGW(TAG, "Descobriment de serveis fallit: %d", rc);
+static int on_disc_chr(uint16_t conn_handle, const struct ble_gatt_error *error,
+                       const struct ble_gatt_chr *chr, void *arg);
+
+static void discover_next_service(uint16_t conn_handle) {
+    int next = -1;
+    xSemaphoreTake(s_mutex, pdMS_TO_TICKS(100));
+    for (int si = 0; si < s_service_count; si++) {
+        if (!s_services[si].chr_discovered) { next = si; break; }
+    }
+    ble_service_t svc = (next >= 0) ? s_services[next] : (ble_service_t){0};
+    xSemaphoreGive(s_mutex);
+    if (next >= 0) {
+        int rc = ble_gattc_disc_all_chrs(conn_handle, svc.start_hdl, svc.end_hdl,
+                                         on_disc_chr, (void *)(uintptr_t)next);
+        if (rc != 0) ESP_LOGW(TAG, "Descobriment de caracteristiques fallit: %d", rc);
+    }
 }
 
-static int ble_gattc_event(struct ble_gattc_event *event, void *arg) {
-    switch (event->type) {
-    case BLE_GATTC_EVENT_DISC_SVC_COMPLETE: {
+static int on_disc_svc(uint16_t conn_handle, const struct ble_gatt_error *error,
+                       const struct ble_gatt_svc *service, void *arg) {
+    (void)arg;
+    if (error && error->status != 0) {
+        ESP_LOGW(TAG, "Error descobrint serveis: %d", error->status);
+        return 0;
+    }
+    if (service != NULL) {
         xSemaphoreTake(s_mutex, pdMS_TO_TICKS(100));
-        s_service_count = 0;
-        for (int i = 0; i < event->disc_svc_complete.n_disc_svcs && s_service_count < MAX_SERVICES; i++) {
-            const struct ble_gatt_service_disc *svc = &event->disc_svc_complete.services[i];
+        if (s_service_count < MAX_SERVICES) {
             ble_service_t *s = &s_services[s_service_count++];
             memset(s, 0, sizeof(*s));
-            ble_uuid_to_str(&svc->uuid, s->uuid, sizeof(s->uuid));
-            s->start_hdl = svc->start_hdl;
-            s->end_hdl = svc->end_hdl;
+            ble_uuid_to_str((const ble_uuid_t *)&service->uuid, s->uuid);
+            s->start_hdl = service->start_handle;
+            s->end_hdl = service->end_handle;
             ESP_LOGI(TAG, "Servei: %s (hdl %d-%d)", s->uuid, s->start_hdl, s->end_hdl);
         }
         xSemaphoreGive(s_mutex);
-        /* Discover characteristics for each service, one at a time. */
-        if (s_service_count > 0) {
-            xSemaphoreTake(s_mutex, pdMS_TO_TICKS(100));
-            ble_service_t first = s_services[0];
-            xSemaphoreGive(s_mutex);
-            ble_gattc_disc_all_chrs(event->conn_handle, first.start_hdl, first.end_hdl,
-                                    ble_gattc_event, NULL);
-        }
-        break;
+        return 0;
     }
-    case BLE_GATTC_EVENT_DISC_CHR_COMPLETE: {
-        xSemaphoreTake(s_mutex, pdMS_TO_TICKS(100));
-        /* Attach characteristics to the service whose range was requested. */
-        for (int si = 0; si < s_service_count; si++) {
-            if (event->disc_chr_complete.start_hdl == s_services[si].start_hdl &&
-                event->disc_chr_complete.end_hdl == s_services[si].end_hdl) {
-                s_services[si].chr_discovered = true;
-                for (int ci = 0; ci < event->disc_chr_complete.n_disc_chrs &&
-                     s_services[si].char_count < MAX_CHARS_PER_SVC; ci++) {
-                    const struct ble_gatt_chr_disc *chr = &event->disc_chr_complete.chrs[ci];
-                    ble_uuid_to_str(&chr->uuid, s_services[si].chars[s_services[si].char_count].uuid,
-                                    sizeof(s_services[si].chars[0].uuid));
-                    s_services[si].chars[s_services[si].char_count].val_hdl = chr->val_handle;
-                    s_services[si].chars[s_services[si].char_count].props = chr->properties;
-                    s_services[si].char_count++;
-                }
-                break;
-            }
-        }
-        xSemaphoreGive(s_mutex);
-        /* Next service, if any. */
-        int next = -1;
-        xSemaphoreTake(s_mutex, pdMS_TO_TICKS(100));
-        for (int si = 0; si < s_service_count; si++) {
-            if (!s_services[si].chr_discovered) { next = si; break; }
-        }
-        ble_service_t svc = (next >= 0) ? s_services[next] : (ble_service_t){0};
-        xSemaphoreGive(s_mutex);
-        if (next >= 0) {
-            ble_gattc_disc_all_chrs(event->conn_handle, svc.start_hdl, svc.end_hdl,
-                                    ble_gattc_event, NULL);
-        }
-        break;
-    }
-    case BLE_GATTC_EVENT_DISC_COMPLETE:
-        ESP_LOGI(TAG, "Descobriment GATT completat");
-        break;
-    default:
-        break;
-    }
+    /* service == NULL: discovery complete. */
+    ESP_LOGI(TAG, "Serveis descoberts: %d", s_service_count);
+    discover_next_service(conn_handle);
     return 0;
 }
 
+static int on_disc_chr(uint16_t conn_handle, const struct ble_gatt_error *error,
+                       const struct ble_gatt_chr *chr, void *arg) {
+    int svc_idx = (int)(uintptr_t)arg;
+    if (error && error->status != 0) {
+        ESP_LOGW(TAG, "Error descobrint caracteristiques: %d", error->status);
+        return 0;
+    }
+    if (chr != NULL) {
+        xSemaphoreTake(s_mutex, pdMS_TO_TICKS(100));
+        if (svc_idx >= 0 && svc_idx < s_service_count &&
+            s_services[svc_idx].char_count < MAX_CHARS_PER_SVC) {
+            ble_service_t *s = &s_services[svc_idx];
+            ble_uuid_to_str((const ble_uuid_t *)&chr->uuid,
+                            s->chars[s->char_count].uuid);
+            s->chars[s->char_count].val_hdl = chr->val_handle;
+            s->chars[s->char_count].props = chr->properties;
+            s->char_count++;
+        }
+        xSemaphoreGive(s_mutex);
+        return 0;
+    }
+    /* chr == NULL: this service is done. */
+    xSemaphoreTake(s_mutex, pdMS_TO_TICKS(100));
+    if (svc_idx >= 0 && svc_idx < s_service_count) s_services[svc_idx].chr_discovered = true;
+    xSemaphoreGive(s_mutex);
+    discover_next_service(conn_handle);
+    return 0;
+}
+
+static void discover_services(uint16_t conn_handle) {
+    int rc = ble_gattc_disc_all_svcs(conn_handle, on_disc_svc, NULL);
+    if (rc != 0) ESP_LOGW(TAG, "Descobriment de serveis fallit: %d", rc);
+}
+
 static int ble_gap_event(struct ble_gap_event *event, void *arg) {
+    (void)arg;
     switch (event->type) {
     case BLE_GAP_EVENT_DISC:
         upsert_device(&event->disc);
@@ -231,12 +240,12 @@ static int ble_gap_event(struct ble_gap_event *event, void *arg) {
     case BLE_GAP_EVENT_CONNECT:
         if (event->connect.status == 0) {
             s_conn_handle = event->connect.conn_handle;
-            ble_addr_to_str(event->connect.peer_addr.val, s_connected_addr, sizeof(s_connected_addr));
+            snprintf(s_connected_addr, sizeof(s_connected_addr), "%s", s_pending_addr);
             s_state = BLE_STATE_CONNECTED;
             ESP_LOGI(TAG, "BLE connectat: %s (handle %d)", s_connected_addr, s_conn_handle);
             discover_services(s_conn_handle);
         } else {
-            ESP_LOGW(TAG, "Connexió BLE fallida: %d", event->connect.status);
+            ESP_LOGW(TAG, "Connexio BLE fallida: %d", event->connect.status);
             s_state = BLE_STATE_READY;
         }
         break;
@@ -259,15 +268,26 @@ static int ble_gap_event(struct ble_gap_event *event, void *arg) {
     return 0;
 }
 
+static void ble_host_task(void *param) {
+    (void)param;
+    nimble_port_run();
+    vTaskDelete(NULL);
+}
+
 static void ble_app_on_sync(void) {
-    int rc = ble_hs_id_init(0, &s_own_addr_type, &s_own_addr);
-    if (rc != 0) { ESP_LOGW(TAG, "ble_hs_id_init fallit: %d", rc); return; }
+    int rc = ble_hs_id_infer_auto(0, &s_own_addr_type);
+    if (rc != 0) {
+        ESP_LOGW(TAG, "ble_hs_id_infer_auto fallit (%d), intentant adreca publica", rc);
+        s_own_addr_type = BLE_OWN_ADDR_PUBLIC;
+    }
+    rc = ble_hs_id_copy_addr(s_own_addr_type, s_own_addr, NULL);
+    if (rc != 0) { ESP_LOGW(TAG, "ble_hs_id_copy_addr fallit: %d", rc); return; }
     ble_svc_gap_init();
     ble_svc_gatt_init();
     ble_svc_gap_device_name_set("ElBola");
     s_host_ready = true;
     s_state = BLE_STATE_READY;
-    ESP_LOGI(TAG, "Host BLE llest, adreça pròpia: %02X:%02X:%02X:%02X:%02X:%02X",
+    ESP_LOGI(TAG, "Host BLE llest, adreca propia: %02X:%02X:%02X:%02X:%02X:%02X",
              s_own_addr[5], s_own_addr[4], s_own_addr[3], s_own_addr[2], s_own_addr[1], s_own_addr[0]);
     elbola_config_t cfg;
     if (config_store_get(&cfg) == ESP_OK && cfg.ble_advertise) {
@@ -290,25 +310,27 @@ esp_err_t ble_manager_init(void) {
     s_enabled = cfg.ble_enabled;
     if (!s_enabled) {
         s_state = BLE_STATE_DISABLED;
-        ESP_LOGI(TAG, "BLE desactivat per configuració");
+        ESP_LOGI(TAG, "BLE desactivat per configuracio");
         return ESP_OK;
     }
     s_state = BLE_STATE_INIT;
     ble_hs_cfg.reset_cb = ble_app_on_reset;
+    ble_hs_cfg.sync_cb = ble_app_on_sync;
+    ble_store_config_init();
     esp_err_t err = nimble_port_init();
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "nimble_port_init fallit: %s", esp_err_to_name(err));
         s_state = BLE_STATE_DISABLED;
         return err;
     }
-    nimble_port_freertos_init(ble_app_on_sync);
+    nimble_port_freertos_init(ble_host_task);
     return ESP_OK;
 }
 
 void ble_manager_set_enabled(bool enabled) {
     s_enabled = enabled;
     if (!enabled) {
-        if (s_conn_handle != BLE_HS_CONN_HANDLE_NONE) ble_gap_disconnect(s_conn_handle, 0x13);
+        if (s_conn_handle != BLE_HS_CONN_HANDLE_NONE) ble_gap_terminate(s_conn_handle, 0x13);
         ble_gap_disc_cancel();
         stop_advertising();
         s_state = BLE_STATE_DISABLED;
@@ -330,15 +352,15 @@ esp_err_t ble_manager_start_scan(uint32_t duration_ms) {
     if (duration_ms < 1000) duration_ms = 1000;
     if (duration_ms > 60000) duration_ms = 60000;
     struct ble_gap_disc_params params = {0};
-    params.active_scan = 1;
     params.itvl = 0x0010;
     params.window = 0x0010;
     params.filter_policy = 0;
     params.passive = 0;
+    params.filter_duplicates = 1;
     xSemaphoreTake(s_mutex, pdMS_TO_TICKS(100));
     s_device_count = 0;
     xSemaphoreGive(s_mutex);
-    int rc = ble_gap_disc_start(duration_ms, &params, BLE_OWN_ADDR_PUBLIC, ble_gap_event, NULL);
+    int rc = ble_gap_disc(BLE_OWN_ADDR_PUBLIC, duration_ms, &params, ble_gap_event, NULL);
     if (rc != 0) return ESP_FAIL;
     s_state = BLE_STATE_SCANNING;
     ESP_LOGI(TAG, "Escaneig BLE iniciat (%lu ms)", (unsigned long)duration_ms);
@@ -365,25 +387,25 @@ static bool parse_addr(const char *str, uint8_t *addr, uint8_t *addr_type) {
 esp_err_t ble_manager_connect(const char *addr_str) {
     if (!s_enabled || !s_host_ready) return ESP_ERR_INVALID_STATE;
     if (s_conn_handle != BLE_HS_CONN_HANDLE_NONE) return ESP_ERR_INVALID_STATE;
-    uint8_t addr[6];
-    uint8_t addr_type;
-    if (!parse_addr(addr_str, addr, &addr_type)) return ESP_ERR_INVALID_ARG;
+    ble_addr_t peer_addr;
+    if (!parse_addr(addr_str, peer_addr.val, &peer_addr.type)) return ESP_ERR_INVALID_ARG;
     struct ble_gap_conn_params conn_params = {0};
-    conn_params.scan_interval = 0x24;
+    conn_params.scan_itvl = 0x24;
     conn_params.scan_window = 0x24;
     conn_params.itvl_min = 24;
     conn_params.itvl_max = 40;
     conn_params.latency = 0;
     conn_params.supervision_timeout = 400;
-    int rc = ble_gap_connect(addr_type, &addr, 30000, &conn_params, ble_gap_event, NULL);
+    int rc = ble_gap_connect(BLE_OWN_ADDR_PUBLIC, &peer_addr, 30000, &conn_params, ble_gap_event, NULL);
     if (rc != 0) return ESP_FAIL;
+    snprintf(s_pending_addr, sizeof(s_pending_addr), "%s", addr_str);
     s_state = BLE_STATE_CONNECTING;
     return ESP_OK;
 }
 
 esp_err_t ble_manager_disconnect(void) {
     if (s_conn_handle == BLE_HS_CONN_HANDLE_NONE) return ESP_ERR_INVALID_STATE;
-    int rc = ble_gap_disconnect(s_conn_handle, 0x13);
+    int rc = ble_gap_terminate(s_conn_handle, 0x13);
     return rc == 0 ? ESP_OK : ESP_FAIL;
 }
 

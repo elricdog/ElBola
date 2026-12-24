@@ -11,7 +11,7 @@
 #include "config_store.h"
 
 static const char *TAG = "wifi_manager";
-static wifi_mode_t s_mode = WIFI_MODE_NONE;
+static elbola_wifi_mode_t s_mode = ELBOLA_WIFI_NONE;
 static bool s_connected = false;
 static char s_ap_ssid[32] = {0};
 static esp_netif_t *s_sta_netif = NULL;
@@ -47,7 +47,7 @@ static void mdns_start(void) {
 
 static void start_ap_internal(void) {
     uint8_t mac[6];
-    esp_read_mac(mac, ESP_MAC_WIFI_SOFTAP, 0);
+    esp_read_mac(mac, ESP_MAC_WIFI_SOFTAP);
     snprintf(s_ap_ssid, sizeof(s_ap_ssid), "ElBola-%02X%02X", mac[4], mac[5]);
     if (!s_ap_netif) s_ap_netif = esp_netif_create_default_wifi_ap();
     wifi_config_t cfg = {0};
@@ -60,7 +60,7 @@ static void start_ap_internal(void) {
     ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_AP));
     ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_AP, &cfg));
     ESP_ERROR_CHECK(esp_wifi_start());
-    s_mode = WIFI_MODE_AP;
+    s_mode = ELBOLA_WIFI_AP;
     s_connected = false;
 }
 
@@ -94,7 +94,7 @@ esp_err_t wifi_manager_connect_sta(const char *ssid, const char *pass) {
     ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
     ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &cfg));
     ESP_ERROR_CHECK(esp_wifi_start());
-    s_mode = WIFI_MODE_STA;
+    s_mode = ELBOLA_WIFI_STA;
     s_connected = false;
     ESP_LOGI(TAG, "Connectant a WiFi '%s'...", ssid);
     return ESP_OK;
@@ -102,23 +102,23 @@ esp_err_t wifi_manager_connect_sta(const char *ssid, const char *pass) {
 
 void wifi_manager_start_ap(void) { start_ap_internal(); }
 
-wifi_mode_t wifi_manager_get_mode(void) { return s_mode; }
+elbola_wifi_mode_t wifi_manager_get_mode(void) { return s_mode; }
 bool wifi_manager_is_connected(void) { return s_connected; }
 
 void wifi_manager_get_ip(char *out, size_t out_len) {
     if (!out || out_len == 0) return;
     out[0] = '\0';
     esp_netif_ip_info_t info;
-    if (s_mode == WIFI_MODE_STA && s_sta_netif && s_connected &&
+    if (s_mode == ELBOLA_WIFI_STA && s_sta_netif && s_connected &&
         esp_netif_get_ip_info(s_sta_netif, &info) == ESP_OK) {
         snprintf(out, out_len, IPSTR, IP2STR(&info.ip));
-    } else if (s_mode == WIFI_MODE_AP) {
+    } else if (s_mode == ELBOLA_WIFI_AP) {
         snprintf(out, out_len, "192.168.4.1");
     }
 }
 
 int wifi_manager_get_rssi(void) {
-    if (s_mode != WIFI_MODE_STA || !s_connected) return 0;
+    if (s_mode != ELBOLA_WIFI_STA || !s_connected) return 0;
     wifi_ap_record_t rec;
     if (esp_wifi_sta_get_ap_info(&rec) == ESP_OK) return rec.rssi;
     return 0;
