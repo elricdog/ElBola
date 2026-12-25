@@ -6,7 +6,7 @@
 #define ELBOLA_DEFAULT_ENDPOINT "https://serveria.smi2000.net:9090/"
 #define ELBOLA_DEFAULT_LLM_MODEL "qwen"
 #define ELBOLA_DEFAULT_TTS_VOICE "omni-dona"
-#define ELBOLA_DEFAULT_STT_MODEL "whisper-1"
+#define ELBOLA_DEFAULT_STT_MODEL "whisper-ca-3catparla" /* AINA Catalan-tuned Whisper */
 #define ELBOLA_DEFAULT_STT_LANGUAGE "ca"
 
 #define ELBOLA_MAX_WIFI_NETWORKS 4
@@ -27,6 +27,8 @@ typedef struct {
     char stt_model[32];
     char stt_language[8];
     char tts_voice[48];
+    int tts_num_step;         /* OmniVoice diffusion steps (latency vs quality) */
+    bool boot_greeting;       /* speak a self-introduction at boot (off by default) */
     char bot_name[32];        /* assistant name used in prompts and UI */
     char system_context[512]; /* extra instructions for the LLM */
 } elbola_config_t;

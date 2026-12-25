@@ -101,8 +101,18 @@ static void stream_handle_data_line(stream_ctx_t *s, const char *line) {
     cJSON_Delete(root);
 }
 
+/* Keep-alive: one cached esp_http_client per purpose. The event handler is
+ * bound at init, so each purpose has its own static user-data slot that the
+ * caller fills before the request (handlers dereference it). */
+#define PURPOSE_CHAT 0
+#define PURPOSE_TTS 1
+static esp_err_t grow_event_handler(esp_http_client_event_t *evt); /* defined below */
+static void *s_slot_chat = NULL;
+static void *s_slot_tts = NULL;
+static esp_http_client_handle_t s_cli[PURPOSE_TTS + 1] = {NULL, NULL};
+
 static esp_err_t stream_event_handler(esp_http_client_event_t *evt) {
-    stream_ctx_t *s = (stream_ctx_t *)evt->user_data;
+    stream_ctx_t *s = *(stream_ctx_t **)evt->user_data;
     if (evt->event_id == HTTP_EVENT_ON_DATA && evt->data_len > 0) {
         for (int i = 0; i < evt->data_len; i++) {
             char c = ((const char *)evt->data)[i];
@@ -118,30 +128,43 @@ static esp_err_t stream_event_handler(esp_http_client_event_t *evt) {
     return ESP_OK;
 }
 
-static esp_err_t post_json(const char *url, const char *body, http_event_handle_cb handler, void *user_data) {
+/* Returns a cached client for the purpose (creating it on first use) or NULL. */
+static esp_http_client_handle_t shared_get(int purpose, const char *url) {
+    if (s_cli[purpose]) {
+        esp_http_client_set_url(s_cli[purpose], url);
+        return s_cli[purpose];
+    }
     elbola_config_t cfg;
     config_store_get(&cfg);
     esp_http_client_config_t client_cfg = {
         .url = url,
         .method = HTTP_METHOD_POST,
-        .event_handler = handler,
-        .user_data = user_data,
+        .event_handler = purpose == PURPOSE_CHAT ? stream_event_handler : grow_event_handler,
+        .user_data = purpose == PURPOSE_CHAT ? &s_slot_chat : &s_slot_tts,
         .timeout_ms = 120000,
         .buffer_size_tx = 4096,
         .buffer_size = 16384,
     };
     if (is_https(url)) {
-        /* Pinned chain: leaf + ZeroSSL + Sectigo R46 + USERTrust root
-         * (public root from the Windows store). serveria presents the
-         * first three; without the root the chain never verifies. */
+        /* Pinned chain: leaf + ZeroSSL + Sectigo R46 + USERTrust root. */
         client_cfg.cert_pem = SERVER_CA_PEM;
         client_cfg.cert_len = SERVER_CA_LEN;
-        /* TLS 1.2 was forced earlier (handshake failures at the time);
-         * the terminator now accepts 1.3, and 1.2 responses truncated
-         * at 64 KiB. Negotiate normally (prefers 1.3). */
     }
-    ESP_LOGI(TAG, "heap lliure abans de POST: %u bytes", (unsigned)esp_get_free_heap_size());
-    esp_http_client_handle_t client = esp_http_client_init(&client_cfg);
+    s_cli[purpose] = esp_http_client_init(&client_cfg);
+    return s_cli[purpose];
+}
+
+static void shared_reset(int purpose) {
+    if (!s_cli[purpose]) return;
+    esp_http_client_cleanup(s_cli[purpose]);
+    s_cli[purpose] = NULL;
+}
+
+static esp_err_t post_json_purpose(int purpose, const char *url, const char *body, void *user_data) {
+    elbola_config_t cfg;
+    config_store_get(&cfg);
+    if (purpose == PURPOSE_CHAT) s_slot_chat = user_data; else s_slot_tts = user_data;
+    esp_http_client_handle_t client = shared_get(purpose, url);
     if (!client) return ESP_FAIL;
     ESP_LOGI(TAG, "api_key len=%d endpoint=%s", (int)strlen(cfg.api_key), url);
     char auth[160];
@@ -152,14 +175,20 @@ static esp_err_t post_json(const char *url, const char *body, http_event_handle_
     esp_http_client_set_post_field(client, body, strlen(body));
     ESP_LOGI(TAG, "POST %s (%d bytes)...", url, (int)strlen(body));
     esp_err_t err = esp_http_client_perform(client);
-    ESP_LOGI(TAG, "POST %s -> err=%s status=%d", url, esp_err_to_name(err), esp_http_client_get_status_code(client));
     int status = esp_http_client_get_status_code(client);
-    esp_http_client_cleanup(client);
+    ESP_LOGI(TAG, "POST %s -> err=%s status=%d", url, esp_err_to_name(err), status);
     if (err != ESP_OK || status < 200 || status >= 300) {
+        /* Broken connection: drop it so the next call re-handshakes. */
+        shared_reset(purpose);
         ESP_LOGW(TAG, "POST %s -> err=%s status=%d", url, esp_err_to_name(err), status);
         return ESP_FAIL;
     }
-    return ESP_OK;
+    return ESP_OK; /* keep-alive: connection stays open for the next call */
+}
+
+static esp_err_t post_json(const char *url, const char *body, http_event_handle_cb handler, void *user_data) {
+    (void)handler;
+    return post_json_purpose(PURPOSE_CHAT, url, body, user_data);
 }
 
 esp_err_t llm_chat_stream(const char *request_body, const llm_stream_cb_t *cb, void *ctx,
@@ -194,7 +223,7 @@ typedef struct {
 } grow_buf_t;
 
 static esp_err_t grow_event_handler(esp_http_client_event_t *evt) {
-    grow_buf_t *g = (grow_buf_t *)evt->user_data;
+    grow_buf_t *g = *(grow_buf_t **)evt->user_data;
     if (evt->event_id == HTTP_EVENT_ON_HEADER && evt->header_key && evt->header_value) {
         ESP_LOGI(TAG, "hdr: %s: %s", evt->header_key, evt->header_value);
     } else if (evt->event_id == HTTP_EVENT_ON_DATA && evt->data_len > 0) {
@@ -226,14 +255,15 @@ esp_err_t llm_tts(const char *text, const char *voice, uint8_t **wav_out, size_t
     cJSON_AddStringToObject(body, "model", "tts-1");
     cJSON_AddStringToObject(body, "input", text);
     cJSON_AddStringToObject(body, "voice", voice ? voice : cfg.tts_voice);
-    cJSON_AddStringToObject(body, "response_format", "wav");
-    /* OmniVoice diffusion steps: default is slow (~1 s first byte); 8 steps
-     * cuts synthesis ~3x with acceptable quality for voice replies. */
-    cJSON_AddNumberToObject(body, "num_step", 8);
+    /* PCM at the device's native rate: no WAV header, no resampling. */
+    cJSON_AddStringToObject(body, "response_format", "pcm");
+    cJSON_AddNumberToObject(body, "sample_rate", 24000);
+    /* OmniVoice diffusion steps: fewer = faster synthesis (web-configurable). */
+    cJSON_AddNumberToObject(body, "num_step", cfg.tts_num_step > 0 ? cfg.tts_num_step : 8);
     char *json = cJSON_PrintUnformatted(body);
     cJSON_Delete(body);
     grow_buf_t g = {0};
-    esp_err_t err = post_json(url, json, grow_event_handler, &g);
+    esp_err_t err = post_json_purpose(PURPOSE_TTS, url, json, &g);
     free(json);
     ESP_LOGI(TAG, "tts: rebuts %u bytes (err=%s)", (unsigned)g.len, esp_err_to_name(err));
     if (err != ESP_OK) {
@@ -305,11 +335,14 @@ esp_err_t llm_transcribe(const uint8_t *audio, size_t audio_len, const char *fil
     int head_len = snprintf(head, sizeof(head),
         "--%s\r\nContent-Disposition: form-data; name=\"file\"; filename=\"%s\"\r\nContent-Type: audio/wav\r\n\r\n",
         s.boundary, s.filename);
-    char tail[512];
+    char tail[640];
     int tail_len = snprintf(tail, sizeof(tail),
         "\r\n--%s\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\n%s\r\n"
-        "--%s\r\nContent-Disposition: form-data; name=\"language\"\r\n\r\n%s\r\n--%s--\r\n",
-        s.boundary, cfg.stt_model, s.boundary, s.language, s.boundary);
+        "--%s\r\nContent-Disposition: form-data; name=\"language\"\r\n\r\n%s\r\n"
+        "--%s\r\nContent-Disposition: form-data; name=\"prompt\"\r\n\r\n"
+        "Transcripció en català estàndard amb puntuació correcta.\r\n"
+        "--%s--\r\n",
+        s.boundary, cfg.stt_model, s.boundary, s.language, s.boundary, s.boundary);
     /* Must open the connection before writing the body. */
     esp_err_t err = esp_http_client_open(client, head_len + audio_len + tail_len);
     ESP_LOGI("stt", "open err=%s", esp_err_to_name(err));

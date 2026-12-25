@@ -283,10 +283,17 @@ static void voice_turn_task(void *arg) {
     ESP_LOGI(TAG, "voice_touch: tasca persistent llesta");
     while (1) {
         ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
-        voice_turn_result_t res;
-        esp_err_t err = voice_turn_run("veu", 15000, true, &res);
-        if (res.reply) free(res.reply);
-        if (err != ESP_OK) ESP_LOGW(TAG, "Torn de veu per tàctil fallit: %s", esp_err_to_name(err));
+        /* Continuous conversation: if the user interrupted the reply with
+         * their voice (barge-in), immediately listen again. */
+        for (int attempt = 0; attempt < 6; attempt++) {
+            voice_turn_result_t res;
+            esp_err_t err = voice_turn_run("veu", 15000, true, &res);
+            if (res.reply) free(res.reply);
+            if (err != ESP_OK) ESP_LOGW(TAG, "Torn de veu per tàctil fallit: %s", esp_err_to_name(err));
+            if (!audio_manager_bargein_triggered()) break;
+            audio_manager_clear_bargein();
+            ESP_LOGI(TAG, "Conversa contínua: barge-in -> nou torn");
+        }
         s_turn_running = false;
     }
 }
@@ -326,9 +333,23 @@ void display_manager_button_press(void *ctx) {
     }
 }
 
+static bool obj_hit(lv_obj_t *o, int x, int y) {
+    if (!o || lv_obj_has_flag(o, LV_OBJ_FLAG_HIDDEN)) return false;
+    int ox = lv_obj_get_x(o), oy = lv_obj_get_y(o);
+    return x >= ox && x < ox + (int)lv_obj_get_width(o) &&
+           y >= oy && y < oy + (int)lv_obj_get_height(o);
+}
+
 static void on_tap(int x, int y, void *ctx) {
     (void)ctx;
     if (!s_inited) return;
+    /* A tap ON a visible overlay (toast / prompter) only dismisses it: the
+     * press is consumed so it does not also start a voice turn. */
+    bool on_overlay = false;
+    if (lvgl_port_lock(100)) {
+        on_overlay = obj_hit(s_toast_box, x, y) || obj_hit(s_text_box, x, y);
+        lvgl_port_unlock();
+    }
     display_manager_hide_toast(); /* any tap dismisses STT/TTS toast */
     /* ...and dismisses the prompter (stop auto-scroll, hide the box). */
     if (lvgl_port_lock(100)) {
@@ -336,6 +357,10 @@ static void on_tap(int x, int y, void *ctx) {
         s_text_auto = false;
         if (s_text_box) lv_obj_add_flag(s_text_box, LV_OBJ_FLAG_HIDDEN);
         lvgl_port_unlock();
+    }
+    if (on_overlay) {
+        ESP_LOGI(TAG, "Toc sobre overlay: només el descarta");
+        return;
     }
     if (s_recording) { /* second tap: stop capture, run STT now */
         ESP_LOGI(TAG, "Toc: atura la gravació");
@@ -741,10 +766,25 @@ void display_manager_set_face(face_state_t state) {
     lvgl_port_unlock();
 }
 
+/* Strip emoji / control bytes the model sometimes emits: keep printable
+ * ASCII and Latin-1 accents (UTF-8 2-byte sequences). */
+static void display_sanitize(char *s) {
+    char *w = s;
+    for (char *r = s; *r;) {
+        unsigned char c = (unsigned char)*r;
+        if (c >= 0x20 && c <= 0x7E) { *w++ = *r++; }
+        else if ((c == 0xC3 || c == 0xC4 || c == 0xC5) && (unsigned char)r[1] >= 0x80) {
+            *w++ = *r++; *w++ = *r++;
+        } else { r++; }
+    }
+    *w = '\0';
+}
+
 void display_manager_set_text(const char *text) {
     if (!s_inited || !text) return;
     strncpy(s_text_buf, text, sizeof(s_text_buf) - 1);
     s_text_buf[sizeof(s_text_buf) - 1] = '\0';
+    display_sanitize(s_text_buf);
     ESP_LOGI(TAG, "set_text: %s", s_text_buf);
     if (!lvgl_port_lock(0)) return;
     if (s_text_label) {

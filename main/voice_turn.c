@@ -73,6 +73,9 @@ static void stream_token(const char *token, void *ctx_) {
         if (s->plen < sizeof(s->pend) - 1) s->pend[s->plen++] = token[i];
         char c = token[i];
         if (c == '.' || c == '!' || c == '?' || c == '\n') stream_push_sentence(s);
+        /* Long sentences: cut at commas/colons/spaces past ~64 chars so the
+         * first audio starts sooner. */
+        else if ((c == ',' || c == ':' || c == ' ') && s->plen >= 64) stream_push_sentence(s);
     }
 }
 
@@ -93,12 +96,18 @@ static void speaker_task(void *arg) {
         if (llm_tts(s, NULL, &wav, &wav_len) == ESP_OK && wav) {
             display_manager_set_face(FACE_SPEAKING);
             display_manager_set_phase("TTS");
-            audio_manager_play_wav(wav, wav_len);
+            audio_manager_play_pcm(wav, wav_len);
             free(wav);
         } else {
             ESP_LOGW(TAG, "TTS de frase fallit");
         }
         free(s);
+        /* User interrupted with their voice: drop the rest of the reply. */
+        if (audio_manager_bargein_triggered()) {
+            ESP_LOGI(TAG, "Barge-in: es descarta la resta de la resposta");
+            xQueueReset(p->q);
+            break;
+        }
     }
     display_manager_set_face(FACE_IDLE);
     display_manager_set_phase("IDLE");
@@ -128,7 +137,12 @@ esp_err_t voice_turn_run(const char *session_id, uint32_t duration_ms, bool vad_
     err = llm_transcribe(wav, wav_len, "mic.wav", "ca", out->transcript, sizeof(out->transcript));
     free(wav);
     if (err != ESP_OK || !*out->transcript) {
-        sd_log("veu: STT fallit (err=%s)", esp_err_to_name(err));
+        sd_log("veu: STT fallit o buit (err=%s)", esp_err_to_name(err));
+        /* Give feedback instead of a silent return to IDLE. */
+        display_manager_set_face(FACE_SAD);
+        display_manager_show_toast("No t'he entès, torna-ho a dir");
+        vTaskDelay(pdMS_TO_TICKS(1500));
+        display_manager_set_face(FACE_IDLE);
         display_manager_set_phase("IDLE");
         return ESP_FAIL;
     }

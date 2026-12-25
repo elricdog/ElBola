@@ -55,6 +55,8 @@ async function loadConfig() {
     $('#cfgSttModel').value = c.stt_model || '';
     $('#cfgSttLang').value = c.stt_language || 'ca';
     $('#cfgTtsVoice').value = c.tts_voice || '';
+    $('#cfgTtsSteps').value = c.tts_num_step || 8;
+    $('#cfgGreetBoot').checked = !!c.boot_greeting;
     botName = c.bot_name || 'ElBola';
     $('#cfgBotName').value = c.bot_name || '';
     $('#cfgSysCtx').value = c.system_context || '';
@@ -75,6 +77,8 @@ $('#btnSaveConfig').addEventListener('click', async () => {
     stt_model: $('#cfgSttModel').value,
     stt_language: $('#cfgSttLang').value,
     tts_voice: $('#cfgTtsVoice').value,
+    tts_num_step: parseInt($('#cfgTtsSteps').value, 10) || 8,
+    boot_greeting: $('#cfgGreetBoot').checked,
     bot_name: $('#cfgBotName').value.trim() || 'ElBola',
     system_context: $('#cfgSysCtx').value,
   };

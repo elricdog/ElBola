@@ -45,7 +45,7 @@ static void greet_task(void *arg) {
     display_manager_set_phase("RX");
     if (llm_tts(phrase, NULL, &wav, &wav_len) == ESP_OK && wav) {
         display_manager_set_phase("TTS");
-        audio_manager_play_wav(wav, wav_len);
+        audio_manager_play_pcm(wav, wav_len);
         free(wav);
     } else {
         ESP_LOGW(TAG, "Salutació sense àudio (TTS no disponible)");
@@ -125,9 +125,15 @@ void app_main(void) {
         ESP_LOGW(TAG, "Botó BOOT no disponible");
     /* Greeting task created now, while internal DRAM is still contiguous
      * (later it fragments and an 8 KB stack cannot be allocated). It waits
-     * for WiFi internally before speaking. */
-    if (xTaskCreate(greet_task, "greet", 8192, NULL, 3, NULL) != pdPASS)
-        ESP_LOGW(TAG, "Tasca de salutació no creada");
+     * for WiFi internally before speaking. Optional: web panel toggle. */
+    elbola_config_t cfg_boot;
+    config_store_get(&cfg_boot);
+    if (cfg_boot.boot_greeting) {
+        if (xTaskCreate(greet_task, "greet", 8192, NULL, 3, NULL) != pdPASS)
+            ESP_LOGW(TAG, "Tasca de salutació no creada");
+    } else {
+        ESP_LOGI(TAG, "Salutació d'arrencada desactivada (configurable a la web)");
+    }
     ESP_LOGI(TAG, "heap intern després display: %u", (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
     /* Web after WiFi: httpd_start needs lwIP/netif initialized first. */
     ESP_ERROR_CHECK(wifi_manager_init());

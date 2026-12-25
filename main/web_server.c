@@ -160,10 +160,13 @@ static esp_err_t handle_config_get(httpd_req_t *req) {
     snprintf(buf, sizeof(buf),
         "{\"wifi_ssid\":\"%s\",\"endpoint_url\":\"%s\",\"llm_model\":\"%s\","
         "\"stt_model\":\"%s\",\"stt_language\":\"%s\",\"tts_voice\":\"%s\","
+        "\"tts_num_step\":%d,\"boot_greeting\":%s,"
         "\"bot_name\":%s,\"system_context\":%s,"
         "\"api_key_set\":%s}",
         cfg.wifi_ssid, cfg.endpoint_url, cfg.llm_model, cfg.stt_model, cfg.stt_language,
-        cfg.tts_voice, name ? name : "\"\"", ctx ? ctx : "\"\"",
+        cfg.tts_voice, cfg.tts_num_step > 0 ? cfg.tts_num_step : 8,
+        cfg.boot_greeting ? "true" : "false",
+        name ? name : "\"\"", ctx ? ctx : "\"\"",
         cfg.api_key[0] ? "true" : "false");
     free(name);
     free(ctx);
@@ -191,6 +194,10 @@ static esp_err_t handle_config_post(httpd_req_t *req) {
     GET_STR(stt_model, "stt_model");
     GET_STR(stt_language, "stt_language");
     GET_STR(tts_voice, "tts_voice");
+    item = cJSON_GetObjectItem(root, "tts_num_step");
+    if (cJSON_IsNumber(item) && item->valueint > 0) cfg.tts_num_step = item->valueint;
+    item = cJSON_GetObjectItem(root, "boot_greeting");
+    if (cJSON_IsBool(item)) cfg.boot_greeting = cJSON_IsTrue(item);
     GET_STR(bot_name, "bot_name");
     GET_STR(system_context, "system_context");
     #undef GET_STR
@@ -652,7 +659,7 @@ static esp_err_t handle_voice_speak(httpd_req_t *req) {
     display_manager_set_face(FACE_SPEAKING);
     display_manager_set_text(text_copy);
     display_manager_set_phase("TTS");
-    esp_err_t err = audio_manager_play_wav(wav, wav_len);
+    esp_err_t err = audio_manager_play_pcm(wav, wav_len);
     free(wav);
     display_manager_set_face(FACE_IDLE);
     display_manager_set_phase("IDLE");
@@ -672,7 +679,7 @@ static void play_async_task(void *arg) {
     if (llm_tts(a->text, NULL, &wav, &wav_len) == ESP_OK) {
         display_manager_set_face(FACE_SPEAKING);
         display_manager_set_phase("TTS");
-        audio_manager_play_wav(wav, wav_len);
+        audio_manager_play_pcm(wav, wav_len);
         free(wav);
         display_manager_set_face(FACE_IDLE);
     }

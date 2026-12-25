@@ -24,6 +24,10 @@ static volatile bool s_cancel = false;
 static volatile int s_mic_level = 0;
 static bool s_aec_enabled = true;
 static volatile bool s_recording_active = false;
+static volatile bool s_bargein = false; /* user interrupted playback with voice */
+
+bool audio_manager_bargein_triggered(void) { return s_bargein; }
+void audio_manager_clear_bargein(void) { s_bargein = false; }
 static esp_codec_dev_handle_t s_dev = NULL;
 static i2s_chan_handle_t s_tx = NULL, s_rx = NULL;
 static bool s_i2s_enabled = false;
@@ -208,18 +212,16 @@ static int16_t *wav_to_mono24k(const uint8_t *wav, size_t len, size_t *out_sampl
     return dst;
 }
 
-esp_err_t audio_manager_play_wav(const uint8_t *wav, size_t len) {
-    if (!s_ready || !wav || len < 44) return ESP_ERR_INVALID_STATE;
-    size_t samples = 0;
-    int16_t *pcm = wav_to_mono24k(wav, len, &samples);
-    if (!pcm) { ESP_LOGW(TAG, "WAV no vàlid o sense memòria"); return ESP_ERR_INVALID_ARG; }
+/* Plays 24 kHz mono int16 through the speaker. Does NOT free pcm: callers
+ * keep ownership (play_wav frees its converted copy, play_pcm the TTS buf). */
+static esp_err_t play_mono24k(int16_t *pcm, size_t samples) {
+    if (!s_ready || !pcm || !samples) return ESP_ERR_INVALID_STATE;
     /* Codec is opened stereo: duplicate mono into both channels. */
     int16_t *stereo = heap_caps_malloc(samples * 2 * sizeof(int16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (!stereo) { free(pcm); return ESP_ERR_NO_MEM; }
+    if (!stereo) return ESP_ERR_NO_MEM; /* caller keeps ownership of pcm */
     for (size_t i = 0; i < samples; i++) stereo[i * 2] = stereo[i * 2 + 1] = pcm[i];
-    free(pcm);
-    pcm = stereo;
     s_stop = false;
+    s_bargein = false;
     s_speaking = true;
     audio_i2s_enable();
     gpio_set_level(AUDIO_CODEC_PA_PIN, 1);
@@ -236,7 +238,7 @@ esp_err_t audio_manager_play_wav(const uint8_t *wav, size_t len) {
     int loud_streak = 0;
     for (size_t off = 0; off < samples && !s_stop; off += chunk) {
         size_t n = samples - off < chunk ? samples - off : chunk;
-        if (esp_codec_dev_write(s_dev, pcm + off * 2, (int)(n * 2 * sizeof(int16_t))) != ESP_CODEC_DEV_OK) break;
+        if (esp_codec_dev_write(s_dev, stereo + off * 2, (int)(n * 2 * sizeof(int16_t))) != ESP_CODEC_DEV_OK) break;
         /* Barge-in: sample the mic while speaking; sustained loud energy stops us.
          * Skip while a recording owns the RX channel (echo tests). The
          * mic sample goes through the echo canceller (DAC reference in
@@ -258,9 +260,10 @@ esp_err_t audio_manager_play_wav(const uint8_t *wav, size_t len) {
             /* Only real speech trips barge-in: mic clearly above the DAC
              * reference AND not saturated (a saturated residual is echo /
              * clipping, never a user interrupting). */
-            if (lvl > 5000 && lvl < 24000 && lvl > 3 * ref_lvl) {
-                if (++loud_streak >= 15) {
+            if (lvl > 6000 && lvl < 24000 && lvl > 2 * ref_lvl) {
+                if (++loud_streak >= 12) {
                     ESP_LOGI(TAG, "Barge-in: aturada (lvl=%d ref=%d)", (int)lvl, (int)ref_lvl);
+                    s_bargein = true;
                     s_stop = true;
                 }
             } else {
@@ -271,8 +274,25 @@ esp_err_t audio_manager_play_wav(const uint8_t *wav, size_t len) {
     gpio_set_level(AUDIO_CODEC_PA_PIN, 0);
     s_speaking = false;
     audio_i2s_disable();
-    free(pcm);
+    free(stereo);
     return ESP_OK;
+}
+
+esp_err_t audio_manager_play_wav(const uint8_t *wav, size_t len) {
+    if (!wav || len < 44) return ESP_ERR_INVALID_STATE;
+    size_t samples = 0;
+    int16_t *pcm = wav_to_mono24k(wav, len, &samples);
+    if (!pcm) { ESP_LOGW(TAG, "WAV no vàlid o sense memòria"); return ESP_ERR_INVALID_ARG; }
+    esp_err_t err = play_mono24k(pcm, samples);
+    free(pcm);
+    return err;
+}
+
+/* Raw 24 kHz mono int16 (TTS requested with response_format=pcm): no WAV
+ * parsing and no resampling. */
+esp_err_t audio_manager_play_pcm(const uint8_t *pcm, size_t len) {
+    if (!pcm || len < 2) return ESP_ERR_INVALID_STATE;
+    return play_mono24k((int16_t *)pcm, len / 2);
 }
 
 static void put_u32le(uint8_t *p, uint32_t v) { p[0] = v; p[1] = v >> 8; p[2] = v >> 16; p[3] = v >> 24; }
@@ -387,7 +407,9 @@ esp_err_t audio_manager_record_wav(uint8_t **wav_out, size_t *wav_len, uint32_t 
         int silence_th = (int)(noise * 1.6f);
         if (silence_th < 350) silence_th = 350;
         if (lvl > speech_th) { speech_seen = true; silence_chunks = 0; }
-        else if (early_stop && speech_seen && lvl < silence_th && ++silence_chunks >= 35)
+        /* Require ~1.2 s of audio before allowing the silence stop: shorter
+         * clips give Whisper nothing to transcribe (empty 200 response). */
+        else if (early_stop && speech_seen && got >= 60 * chunk && lvl < silence_th && ++silence_chunks >= 35)
             break; /* 700 ms de silenci per sota del soroll de fons: fi de la parla */
     }
     ESP_LOGI(TAG, "record: max_rms=%d soroll=%.0f speech_seen=%d aec_power=%.1f",

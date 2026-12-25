@@ -12,11 +12,16 @@ esp_err_t audio_manager_init(void);
 bool audio_manager_is_ready(void);
 bool audio_manager_is_speaking(void);
 bool audio_manager_is_recording(void);
+/* True when playback was stopped by the user's voice (barge-in). */
+bool audio_manager_bargein_triggered(void);
+void audio_manager_clear_bargein(void);
 int audio_manager_mic_level(void);
 
 /* Plays a WAV buffer (any PCM rate/channels; resampled to 24 kHz mono).
  * Blocks until done or interrupted by audio_manager_stop_playback(). */
 esp_err_t audio_manager_play_wav(const uint8_t *wav, size_t len);
+/* Raw 24 kHz mono int16 (TTS pcm): no parsing/resampling. */
+esp_err_t audio_manager_play_pcm(const uint8_t *pcm, size_t len);
 
 /* Records up to duration_ms (clamped 1..30 s). With early_stop, stops
  * after 1200 ms of silence once speech was detected. Returns a malloc'd
