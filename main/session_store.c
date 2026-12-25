@@ -126,22 +126,39 @@ esp_err_t session_store_init(void) {
     return ESP_OK;
 }
 
-esp_err_t session_store_create_id(char *out_id, size_t out_len) {
+esp_err_t session_store_create_id_pref(const char *preferred, char *out_id, size_t out_len) {
     chat_session_t *sessions = NULL;
     int count = load_sessions(&sessions);
     if (count < 0) return ESP_FAIL;
-    if (count >= MAX_SESSIONS) { free(sessions); return ESP_ERR_NO_MEM; }
+    if (preferred && *preferred && find_index(sessions, count, preferred) >= 0) {
+        if (out_id && out_len) strncpy(out_id, preferred, out_len - 1);
+        free(sessions);
+        return ESP_OK;
+    }
+    if (count >= MAX_SESSIONS) {
+        /* Evict the oldest session to make room. */
+        int oldest = 0;
+        for (int i = 1; i < count; i++)
+            if (sessions[i].updated < sessions[oldest].updated) oldest = i;
+        for (int i = oldest; i < count - 1; i++) sessions[i] = sessions[i + 1];
+        count--;
+    }
     chat_session_t *grown = realloc(sessions, (count + 1) * sizeof(chat_session_t));
     if (!grown) { free(sessions); return ESP_ERR_NO_MEM; }
     sessions = grown;
     memset(&sessions[count], 0, sizeof(chat_session_t));
-    make_id(sessions[count].id, sizeof(sessions[count].id));
+    if (preferred && *preferred) strncpy(sessions[count].id, preferred, sizeof(sessions[count].id) - 1);
+    else make_id(sessions[count].id, sizeof(sessions[count].id));
     snprintf(sessions[count].title, sizeof(sessions[count].title), "Conversa %lld", (long long)now_s());
     sessions[count].created = sessions[count].updated = now_s();
     esp_err_t err = save_sessions(sessions, count + 1);
     if (out_id && out_len && err == ESP_OK) strncpy(out_id, sessions[count].id, out_len - 1);
     free(sessions);
     return err;
+}
+
+esp_err_t session_store_create_id(char *out_id, size_t out_len) {
+    return session_store_create_id_pref(NULL, out_id, out_len);
 }
 
 esp_err_t session_store_get_alloc(const char *id, chat_session_t **out) {

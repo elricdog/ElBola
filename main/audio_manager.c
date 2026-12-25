@@ -21,6 +21,8 @@ static bool s_ready = false;
 static bool s_speaking = false;
 static volatile bool s_stop = false;
 static volatile int s_mic_level = 0;
+static bool s_aec_enabled = true;
+static volatile bool s_recording_active = false;
 static esp_codec_dev_handle_t s_dev = NULL;
 static i2s_chan_handle_t s_tx = NULL, s_rx = NULL;
 static bool s_i2s_enabled = false;
@@ -217,14 +219,16 @@ esp_err_t audio_manager_play_wav(const uint8_t *wav, size_t len) {
     s_speaking = true;
     audio_i2s_enable();
     gpio_set_level(AUDIO_CODEC_PA_PIN, 1);
+    ESP_LOGI(TAG, "play: %u mostres (%.1f s)", (unsigned)samples, samples / 24000.0);
     const size_t chunk = 480; /* 20 ms mono samples */
     int16_t mic_buf[480]; /* stereo frames */
     int loud_streak = 0;
     for (size_t off = 0; off < samples && !s_stop; off += chunk) {
         size_t n = samples - off < chunk ? samples - off : chunk;
         if (esp_codec_dev_write(s_dev, pcm + off * 2, (int)(n * 2 * sizeof(int16_t))) != ESP_CODEC_DEV_OK) break;
-        /* Barge-in: sample the mic while speaking; sustained loud energy stops us. */
-        if (esp_codec_dev_read(s_dev, mic_buf, sizeof(mic_buf)) == ESP_CODEC_DEV_OK) {
+        /* Barge-in: sample the mic while speaking; sustained loud energy stops us.
+         * Skip while a recording owns the RX channel (echo tests). */
+        if (!s_recording_active && esp_codec_dev_read(s_dev, mic_buf, sizeof(mic_buf)) == ESP_CODEC_DEV_OK) {
             int16_t left[240];
             for (int i = 0; i < 240; i++) left[i] = mic_buf[i * 2];
             int lvl = rms_of(left, 240);
@@ -276,19 +280,23 @@ static int16_t aec_cancel(int16_t mic, int16_t ref) {
 
 void audio_manager_request_stop(void) { s_stop = true; }
 
+void audio_manager_set_aec_enabled(bool enabled) { s_aec_enabled = enabled; }
+bool audio_manager_aec_enabled(void) { return s_aec_enabled; }
+
 esp_err_t audio_manager_record_until_silence(uint8_t **wav_out, size_t *wav_len, uint32_t max_ms) {
     /* Same VAD loop as record_wav; the second tap sets s_stop. */
-    return audio_manager_record_wav(wav_out, wav_len, max_ms);
+    return audio_manager_record_wav(wav_out, wav_len, max_ms, true);
 }
 
-esp_err_t audio_manager_record_wav(uint8_t **wav_out, size_t *wav_len, uint32_t duration_ms) {
+esp_err_t audio_manager_record_wav(uint8_t **wav_out, size_t *wav_len, uint32_t duration_ms, bool early_stop) {
     if (!s_ready) return ESP_ERR_INVALID_STATE;
     if (duration_ms < 1000) duration_ms = 1000;
     if (duration_ms > 30000) duration_ms = 30000;
     s_stop = false;
+    s_recording_active = true;
     size_t max_frames = (size_t)duration_ms * AUDIO_INPUT_SAMPLE_RATE / 1000;
     int16_t *pcm = heap_caps_malloc(max_frames * sizeof(int16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (!pcm) return ESP_ERR_NO_MEM;
+    if (!pcm) { s_recording_active = false; return ESP_ERR_NO_MEM; }
     audio_i2s_enable();
     ESP_LOGI(TAG, "record: i2s_enabled=%d", (int)s_i2s_enabled);
     /* Read the RX channel directly with a timeout: esp_codec_dev_read
@@ -296,7 +304,7 @@ esp_err_t audio_manager_record_wav(uint8_t **wav_out, size_t *wav_len, uint32_t 
      * Frames are stereo 16-bit; keep the left channel. */
     const size_t chunk = 480; /* mono samples per iteration */
     int16_t *raw = heap_caps_malloc(chunk * 2 * sizeof(int16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (!raw) { audio_i2s_disable(); return ESP_ERR_NO_MEM; }
+    if (!raw) { audio_i2s_disable(); s_recording_active = false; return ESP_ERR_NO_MEM; }
     size_t got = 0;
     bool speech_seen = false;
     int silence_chunks = 0;
@@ -313,18 +321,19 @@ esp_err_t audio_manager_record_wav(uint8_t **wav_out, size_t *wav_len, uint32_t 
             int16_t l = raw[i * 2], r = raw[i * 2 + 1];
             if (abs(l) > max_left) max_left = abs(l);
             if (abs(r) > max_right) max_right = abs(r);
-            pcm[got + i] = aec_cancel(l, r); /* mic, DAC ref */
+            pcm[got + i] = s_aec_enabled ? aec_cancel(l, r) : l; /* mic, DAC ref */
         }
         int lvl = rms_of(pcm + got, chunk);
         if (lvl > max_rms) max_rms = lvl;
         s_mic_level = lvl;
         got += chunk;
-        if (lvl > 600) { speech_seen = true; silence_chunks = 0; }
-        else if (speech_seen && ++silence_chunks >= 40) break; /* 800 ms de silenci */
+        if (lvl > 300) { speech_seen = true; silence_chunks = 0; }
+        else if (early_stop && speech_seen && ++silence_chunks >= 60) break; /* 1200 ms de silenci */
     }
     ESP_LOGI(TAG, "record: max_rms=%d max_left=%d max_right=%d aec_power=%.1f",
              max_rms, max_left, max_right, (double)s_aec_power);
     audio_i2s_disable();
+    s_recording_active = false;
     free(raw);
     if (got == 0) { free(pcm); return ESP_FAIL; }
     size_t total = 44 + got * 2;

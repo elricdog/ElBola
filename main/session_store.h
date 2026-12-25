@@ -26,6 +26,7 @@ typedef struct {
 esp_err_t session_store_init(void);
 /* Creates a session and returns its id. */
 esp_err_t session_store_create_id(char *out_id, size_t out_len);
+esp_err_t session_store_create_id_pref(const char *preferred, char *out_id, size_t out_len);
 /* Returns a heap copy of the session (caller frees). */
 esp_err_t session_store_get_alloc(const char *id, chat_session_t **out);
 esp_err_t session_store_append(const char *id, const char *role, const char *content, const char *source);

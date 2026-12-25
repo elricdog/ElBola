@@ -17,17 +17,20 @@ int audio_manager_mic_level(void);
  * Blocks until done or interrupted by audio_manager_stop_playback(). */
 esp_err_t audio_manager_play_wav(const uint8_t *wav, size_t len);
 
-/* Records up to duration_ms (clamped 1..30 s), stopping early after
- * 800 ms of silence once speech was detected. Returns a malloc'd WAV
- * (24 kHz mono 16-bit); caller frees. */
-esp_err_t audio_manager_record_wav(uint8_t **wav_out, size_t *wav_len, uint32_t duration_ms);
+/* Records up to duration_ms (clamped 1..30 s). With early_stop, stops
+ * after 1200 ms of silence once speech was detected. Returns a malloc'd
+ * WAV (24 kHz mono 16-bit); caller frees. */
+esp_err_t audio_manager_record_wav(uint8_t **wav_out, size_t *wav_len, uint32_t duration_ms, bool early_stop);
 
-/* Like record_wav but waits for speech first and stops on 800 ms of
- * silence after speech, on audio_manager_request_stop() (second tap),
- * or at max_ms. */
+/* VAD record: stops on silence after speech, on
+ * audio_manager_request_stop() (second tap), or at max_ms. */
 esp_err_t audio_manager_record_until_silence(uint8_t **wav_out, size_t *wav_len, uint32_t max_ms);
 
 /* Stops an in-progress recording (and playback). */
 void audio_manager_request_stop(void);
+
+/* Toggle the adaptive echo canceller (default on). Off for echo tests. */
+void audio_manager_set_aec_enabled(bool enabled);
+bool audio_manager_aec_enabled(void);
 
 void audio_manager_stop_playback(void);

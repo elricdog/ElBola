@@ -338,10 +338,28 @@ static esp_err_t handle_stt(httpd_req_t *req) {
 static esp_err_t handle_audio_status(httpd_req_t *req) {
     char buf[160];
     snprintf(buf, sizeof(buf),
-             "{\"ready\":%s,\"speaking\":%s,\"mic_level\":%d}",
+             "{\"ready\":%s,\"speaking\":%s,\"mic_level\":%d,\"aec\":%s}",
              audio_manager_is_ready() ? "true" : "false",
              audio_manager_is_speaking() ? "true" : "false",
-             audio_manager_mic_level());
+             audio_manager_mic_level(),
+             audio_manager_aec_enabled() ? "true" : "false");
+    return send_json(req, buf);
+}
+
+static esp_err_t handle_audio_aec(httpd_req_t *req) {
+    char body[128];
+    int len = httpd_req_recv(req, body, sizeof(body) - 1);
+    if (len > 0) {
+        body[len] = '\0';
+        cJSON *root = cJSON_Parse(body);
+        if (root) {
+            cJSON *en = cJSON_GetObjectItem(root, "enabled");
+            if (cJSON_IsBool(en)) audio_manager_set_aec_enabled(cJSON_IsTrue(en));
+            cJSON_Delete(root);
+        }
+    }
+    char buf[48];
+    snprintf(buf, sizeof(buf), "{\"aec\":%s}", audio_manager_aec_enabled() ? "true" : "false");
     return send_json(req, buf);
 }
 
@@ -374,6 +392,54 @@ static esp_err_t handle_voice_speak(httpd_req_t *req) {
     return send_json(req, "{\"ok\":true,\"played\":true}");
 }
 
+typedef struct {
+    char text[1024];
+} play_async_arg_t;
+
+static void play_async_task(void *arg) {
+    play_async_arg_t *a = (play_async_arg_t *)arg;
+    uint8_t *wav = NULL;
+    size_t wav_len = 0;
+    if (llm_tts(a->text, NULL, &wav, &wav_len) == ESP_OK) {
+        display_manager_set_face(FACE_SPEAKING);
+        audio_manager_play_wav(wav, wav_len);
+        free(wav);
+        display_manager_set_face(FACE_IDLE);
+    }
+    free(a);
+    vTaskDelete(NULL);
+}
+
+/* Synthesize + play in a background task (returns immediately), so a
+ * concurrent voice/listen can record the speaker output. */
+static esp_err_t handle_voice_speak_async(httpd_req_t *req) {
+    if (!audio_manager_is_ready())
+        return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Àudio no disponible");
+    char body[2048];
+    int len = httpd_req_recv(req, body, sizeof(body) - 1);
+    if (len <= 0) return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Cos buit");
+    body[len] = '\0';
+    cJSON *root = cJSON_Parse(body);
+    cJSON *text = root ? cJSON_GetObjectItem(root, "text") : NULL;
+    if (!cJSON_IsString(text) || !text->valuestring) {
+        if (root) cJSON_Delete(root);
+        return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Falta text");
+    }
+    play_async_arg_t *a = heap_caps_malloc(sizeof(*a), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!a) {
+        if (root) cJSON_Delete(root);
+        return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Sense memòria");
+    }
+    strncpy(a->text, text->valuestring, sizeof(a->text) - 1);
+    a->text[sizeof(a->text) - 1] = '\0';
+    if (root) cJSON_Delete(root);
+    if (xTaskCreate(play_async_task, "play_async", 8192, a, 4, NULL) != pdPASS) {
+        free(a);
+        return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "No s'ha pogut crear la tasca");
+    }
+    return send_json(req, "{\"ok\":true,\"async\":true}");
+}
+
 static esp_err_t handle_voice_listen(httpd_req_t *req) {
     if (!audio_manager_is_ready())
         return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Àudio no disponible");
@@ -382,7 +448,7 @@ static esp_err_t handle_voice_listen(httpd_req_t *req) {
     if (len <= 0) return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Cos buit");
     body[len] = '\0';
     cJSON *root = cJSON_Parse(body);
-    char session_id[24] = {0};
+    char session_id[24] = "veu"; /* shared with touch voice turns */
     uint32_t duration_ms = 6000;
     if (root) {
         cJSON *sid = cJSON_GetObjectItem(root, "session_id");
@@ -731,7 +797,9 @@ esp_err_t web_server_start(void) {
         { .uri = "/api/sd/status", .method = HTTP_GET, .handler = handle_sd_status },
         { .uri = "/api/touch/status", .method = HTTP_GET, .handler = handle_touch_status },
         { .uri = "/api/audio/status", .method = HTTP_GET, .handler = handle_audio_status },
+        { .uri = "/api/audio/aec", .method = HTTP_POST, .handler = handle_audio_aec },
         { .uri = "/api/voice/speak", .method = HTTP_POST, .handler = handle_voice_speak },
+        { .uri = "/api/voice/speak_async", .method = HTTP_POST, .handler = handle_voice_speak_async },
         { .uri = "/api/voice/listen", .method = HTTP_POST, .handler = handle_voice_listen },
     };
     for (size_t i = 0; i < sizeof(uris) / sizeof(uris[0]); i++) {

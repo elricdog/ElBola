@@ -41,7 +41,7 @@ esp_err_t voice_turn_run(const char *session_id, uint32_t duration_ms, bool vad_
     size_t wav_len = 0;
     esp_err_t err = vad_mode
         ? audio_manager_record_until_silence(&wav, &wav_len, duration_ms)
-        : audio_manager_record_wav(&wav, &wav_len, duration_ms);
+        : audio_manager_record_wav(&wav, &wav_len, duration_ms, false);
     display_manager_set_recording(false);
     if (err != ESP_OK) return err;
     ESP_LOGI(TAG, "gravat %u bytes, transcrivint...", (unsigned)wav_len);
@@ -51,6 +51,7 @@ esp_err_t voice_turn_run(const char *session_id, uint32_t duration_ms, bool vad_
         sd_log("veu: STT fallit (err=%s)", esp_err_to_name(err));
         return ESP_FAIL;
     }
+    ESP_LOGI(TAG, "transcrit STT: '%s'", out->transcript);
     sd_log("veu: '%s'", out->transcript);
     display_manager_show_toast(out->transcript);
     display_manager_set_text(out->transcript);

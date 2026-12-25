@@ -313,7 +313,9 @@ esp_err_t llm_transcribe(const uint8_t *audio, size_t audio_len, const char *fil
     int status = esp_http_client_get_status_code(client);
     ESP_LOGI("stt", "status=%d", status);
     esp_http_client_cleanup(client);
-    if (err != ESP_OK || status < 200 || status >= 300) return ESP_FAIL;
+    /* fetch_headers may report ERROR for chunked/close-delimited
+     * responses even when the body was fully received: trust status. */
+    if (status < 200 || status >= 300) return ESP_FAIL;
     cJSON *root = cJSON_Parse(s.text_out);
     if (!root) return ESP_FAIL;
     cJSON *text = cJSON_GetObjectItem(root, "text");

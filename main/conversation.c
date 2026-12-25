@@ -227,7 +227,8 @@ esp_err_t conversation_send(const char *session_id, const char *message, const c
         }
     }
     if (!exists) {
-        if (session_store_create_id(my_id, sizeof(my_id)) != ESP_OK) return ESP_FAIL;
+        /* Reuse a named session (e.g. "veu") instead of a random id. */
+        if (session_store_create_id_pref(session_id, my_id, sizeof(my_id)) != ESP_OK) return ESP_FAIL;
     } else {
         strncpy(my_id, session_id, sizeof(my_id) - 1);
     }
