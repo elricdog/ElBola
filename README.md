@@ -53,7 +53,7 @@ es connecta en mode STA i respon també a `http://elbola.local/`.
 - `GET /api/files`, `GET /api/files/raw`, `POST /api/files/write|mkdir|rename|delete|upload`
 - `POST /mcp` (JSON-RPC), `GET /api/plugins`, `GET /plugins/<id>/<fitxer>`
 - `GET /api/ota/status`, `POST /api/ota/update`
-- `GET /api/sd/status` (TF card; quan està muntada, fitxers i plugins van a `/sdcard`)
+- `GET /api/sd/status` (TF card; quan està muntada, fitxers i plugins van a `/sdcard`). Probe SDMMC en tasca de fons: candidats segurs {17,21,18}, {38,39,40}, {39,40,41} i permutacions — la targeta no respon a cap (els pins 27–36 pengen el driver i 22–25 no existeixen al QFN56). Pendent: esquema/pins reals de la ranura TF del BOX (possiblement mode SPI).
 - `GET /api/touch/status` (tàctil CST816D: ready + taps)
 
 ## Notes de hardware
