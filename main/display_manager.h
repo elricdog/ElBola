@@ -13,12 +13,6 @@ typedef enum {
 } face_state_t;
 
 esp_err_t display_manager_init(void);
-/* Pause/resume the LVGL task (holds the LVGL lock). Used around BT
- * controller init, which panics if SPI DMA flushes run concurrently. */
-void display_manager_pause(void);
-void display_manager_resume(void);
 void display_manager_set_face(face_state_t state);
 void display_manager_set_text(const char *text); /* teleprompter (STT/TTS) */
-void display_manager_set_battery(int percent, bool charging);
-void display_manager_set_wifi(int rssi, bool connected);
-void display_manager_tick(void); /* call periodically: clock + battery poll */
+void display_manager_tick(void); /* call periodically: clock/date + widgets */

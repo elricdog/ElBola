@@ -79,10 +79,10 @@ void app_main(void) {
     ESP_LOGI(TAG, "heap intern després audio: %u", (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
     /* Display before WiFi: its DMA buffers need contiguous internal RAM
      * that the WiFi driver fragments. */
-    if (display_manager_init() != ESP_OK)
-        ESP_LOGW(TAG, "Pantalla no disponible (continuant sense display)");
     if (touch_manager_init() != ESP_OK)
         ESP_LOGW(TAG, "Tàctil no disponible (continuant sense toc)");
+    if (display_manager_init() != ESP_OK)
+        ESP_LOGW(TAG, "Pantalla no disponible (continuant sense display)");
     ESP_LOGI(TAG, "heap intern després display: %u", (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
     /* Web after WiFi: httpd_start needs lwIP/netif initialized first. */
     ESP_ERROR_CHECK(wifi_manager_init());

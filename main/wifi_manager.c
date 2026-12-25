@@ -134,3 +134,11 @@ int wifi_manager_get_rssi(void) {
 void wifi_manager_get_ap_ssid(char *out, size_t out_len) {
     if (out && out_len) snprintf(out, out_len, "%s", s_ap_ssid);
 }
+
+void wifi_manager_get_sta_ssid(char *out, size_t out_len) {
+    if (!out || !out_len) return;
+    out[0] = '\0';
+    wifi_config_t cfg;
+    if (esp_wifi_get_config(WIFI_IF_STA, &cfg) == ESP_OK)
+        snprintf(out, out_len, "%s", (const char *)cfg.sta.ssid);
+}

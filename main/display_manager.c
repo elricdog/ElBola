@@ -15,30 +15,53 @@
 #include "lvgl.h"
 #include "board_config.h"
 #include "wifi_manager.h"
+#include "touch_manager.h"
+#include "voice_turn.h"
 
 static const char *TAG = "display";
 
+/* Widget hit-rects (round display, r=120 centred at 120,120). */
+#define WIFI_WIDGET_X 12
+#define WIFI_WIDGET_Y 100
+#define WIFI_WIDGET_W 54
+#define WIFI_WIDGET_H 52
+#define BACK_BTN_X 90
+#define BACK_BTN_Y 44
+#define BACK_BTN_W 60
+#define BACK_BTN_H 26
+
 static bool s_inited = false;
 static face_state_t s_state = FACE_IDLE;
+static lv_obj_t *s_main_scr = NULL;
+static lv_obj_t *s_wifi_scr = NULL;
 static lv_obj_t *s_time_label = NULL;
-static lv_obj_t *s_wifi_label = NULL;
-static lv_obj_t *s_batt_label = NULL;
+static lv_obj_t *s_date_label = NULL;
 static lv_obj_t *s_text_label = NULL;
 static lv_obj_t *s_eye_l = NULL;
 static lv_obj_t *s_eye_r = NULL;
 static lv_obj_t *s_mouth = NULL;
+static lv_obj_t *s_wifi_bars[4];
+static lv_obj_t *s_wifi_text = NULL;
+static lv_obj_t *s_batt_fill = NULL;
+static lv_obj_t *s_batt_text = NULL;
+static lv_obj_t *s_wd_mode = NULL;
+static lv_obj_t *s_wd_state = NULL;
+static lv_obj_t *s_wd_ssid = NULL;
+static lv_obj_t *s_wd_ip = NULL;
+static lv_obj_t *s_wd_rssi = NULL;
 static char s_text_buf[512] = "";
 static adc_oneshot_unit_handle_t s_adc = NULL;
+static bool s_turn_running = false;
 
 static void apply_face(void) {
     if (!s_eye_l || !s_mouth) return;
     lv_color_t eye_col = lv_color_hex(0x66D9FF);
     int mouth_start = 20, mouth_end = 160;
-    int eye_y = 92;
+    int eye_y = 80;
     switch (s_state) {
         case FACE_IDLE:      eye_col = lv_color_hex(0x66D9FF); mouth_start = 20;  mouth_end = 160; break;
         case FACE_LISTENING: eye_col = lv_color_hex(0x51FF8A); mouth_start = 70;  mouth_end = 110; break;
-        case FACE_THINKING:  eye_col = lv_color_hex(0xFFD166); mouth_start = 80;  mouth_end = 100; eye_y = 88; break;
+        case FACE_THINKING:  eye_col = lv_color_hex(0xFFD166); mouth_start = 80;  mouth_end = 100; eye_y = 76; break;
         case FACE_SPEAKING:  eye_col = lv_color_hex(0xFF9F43); mouth_start = 20;  mouth_end = 160; break;
         case FACE_HAPPY:     eye_col = lv_color_hex(0x51FF8A); mouth_start = 10;  mouth_end = 170; break;
         case FACE_SAD:       eye_col = lv_color_hex(0x6AB0FF); mouth_start = 200; mouth_end = 340; break;
@@ -84,10 +107,115 @@ static void anim_timer_cb(lv_timer_t *timer) {
     }
 }
 
+/* --- Widgets (called with the LVGL lock held) --- */
+static void update_wifi_widget(int rssi, bool connected) {
+    int bars = 0;
+    if (connected) {
+        if (rssi >= -50) bars = 4;
+        else if (rssi >= -60) bars = 3;
+        else if (rssi >= -70) bars = 2;
+        else if (rssi >= -80) bars = 1;
+    }
+    for (int i = 0; i < 4; i++) {
+        if (!s_wifi_bars[i]) continue;
+        lv_obj_set_style_bg_color(s_wifi_bars[i],
+            i < bars ? lv_color_hex(0x51FF8A) : lv_color_hex(0x2A3550), LV_PART_MAIN);
+    }
+    if (s_wifi_text) {
+        char buf[16];
+        if (connected) snprintf(buf, sizeof(buf), "%d dBm", rssi);
+        else snprintf(buf, sizeof(buf), "—");
+        lv_label_set_text(s_wifi_text, buf);
+    }
+}
+
+static void update_battery_widget(int percent, bool charging) {
+    if (percent < 0) percent = 0;
+    if (percent > 100) percent = 100;
+    if (s_batt_fill) {
+        lv_obj_set_width(s_batt_fill, 36 * percent / 100);
+        lv_obj_set_style_bg_color(s_batt_fill,
+            percent >= 50 ? lv_color_hex(0x51FF8A) :
+            percent >= 25 ? lv_color_hex(0xFF9F43) : lv_color_hex(0xFF5252), LV_PART_MAIN);
+    }
+    if (s_batt_text) {
+        char buf[16];
+        snprintf(buf, sizeof(buf), "%d%%%s", percent, charging ? "+" : "");
+        lv_label_set_text(s_batt_text, buf);
+    }
+}
+
+static void refresh_wifi_screen(void) {
+    if (!s_wifi_scr) return;
+    char ip[16], ssid[32];
+    wifi_manager_get_ip(ip, sizeof(ip));
+    wifi_manager_get_sta_ssid(ssid, sizeof(ssid));
+    elbola_wifi_mode_t mode = wifi_manager_get_mode();
+    bool connected = wifi_manager_is_connected();
+    if (s_wd_mode) {
+        char buf[24];
+        snprintf(buf, sizeof(buf), "Mode: %s", mode == ELBOLA_WIFI_STA ? "STA" :
+                 mode == ELBOLA_WIFI_AP ? "Hotspot" : "Cap");
+        lv_label_set_text(s_wd_mode, buf);
+    }
+    if (s_wd_state) lv_label_set_text(s_wd_state, connected ? "Estat: Connectat" : "Estat: Sense connexió");
+    if (s_wd_ssid) {
+        char buf[48];
+        if (mode == ELBOLA_WIFI_AP) wifi_manager_get_ap_ssid(ssid, sizeof(ssid));
+        snprintf(buf, sizeof(buf), "SSID: %s", ssid[0] ? ssid : "—");
+        lv_label_set_text(s_wd_ssid, buf);
+    }
+    if (s_wd_ip) {
+        char buf[32];
+        snprintf(buf, sizeof(buf), "IP: %s", ip[0] ? ip : "—");
+        lv_label_set_text(s_wd_ip, buf);
+    }
+    if (s_wd_rssi) {
+        char buf[24];
+        snprintf(buf, sizeof(buf), "RSSI: %s", connected ? "x" : "—");
+        if (connected) snprintf(buf, sizeof(buf), "RSSI: %d dBm", wifi_manager_get_rssi());
+        lv_label_set_text(s_wd_rssi, buf);
+    }
+}
+
+static void voice_turn_task(void *arg) {
+    (void)arg;
+    voice_turn_result_t res;
+    esp_err_t err = voice_turn_run("veu", 4000, &res);
+    if (res.reply) free(res.reply);
+    if (err != ESP_OK) ESP_LOGW(TAG, "Torn de veu per tàctil fallit: %s", esp_err_to_name(err));
+    s_turn_running = false;
+    vTaskDelete(NULL);
+}
+
+static void on_tap(int x, int y, void *ctx) {
+    (void)ctx;
+    if (!s_inited) return;
+    if (!lvgl_port_lock(0)) return;
+    if (s_wifi_scr && lv_screen_active() == s_wifi_scr) {
+        if (x >= BACK_BTN_X && x < BACK_BTN_X + BACK_BTN_W &&
+            y >= BACK_BTN_Y && y < BACK_BTN_Y + BACK_BTN_H)
+            lv_screen_load(s_main_scr);
+        lvgl_port_unlock();
+        return;
+    }
+    if (x >= WIFI_WIDGET_X && x < WIFI_WIDGET_X + WIFI_WIDGET_W &&
+        y >= WIFI_WIDGET_Y && y < WIFI_WIDGET_Y + WIFI_WIDGET_H) {
+        refresh_wifi_screen();
+        lv_screen_load(s_wifi_scr);
+        lvgl_port_unlock();
+        return;
+    }
+    lvgl_port_unlock();
+    if (!s_turn_running) {
+        s_turn_running = true;
+        xTaskCreate(voice_turn_task, "voice_touch", 8192, NULL, 4, NULL);
+    }
+}
+
 esp_err_t display_manager_init(void) {
     if (s_inited) return ESP_OK;
-    /* Backlight: plain digital output, level HIGH (diagnostic: LEDC
-     * PWM version left the screen dark). */
+    /* Backlight: plain digital output, level LOW (active-low LED). */
     gpio_config_t bl_cfg = { .pin_bit_mask = 1ULL << DISPLAY_BACKLIGHT_PIN,
                              .mode = GPIO_MODE_OUTPUT, .pull_up_en = GPIO_PULLUP_DISABLE,
                              .pull_down_en = GPIO_PULLDOWN_DISABLE, .intr_type = GPIO_INTR_DISABLE };
@@ -168,25 +296,89 @@ esp_err_t display_manager_init(void) {
 
     if (!lvgl_port_lock(0)) return ESP_FAIL;
     lv_obj_t *scr = lv_screen_active();
+    s_main_scr = scr;
     lv_obj_set_style_bg_color(scr, lv_color_hex(0x0B1026), LV_PART_MAIN);
     lv_obj_set_style_bg_opa(scr, LV_OPA_COVER, LV_PART_MAIN);
 
+    /* Round display (r=120, centre 120,120): everything inside the
+     * circle — clock/date centred at top, face centred, widgets at
+     * mid-height left/right, teleprompter at bottom. */
     s_time_label = lv_label_create(scr);
     lv_obj_set_style_text_font(s_time_label, &lv_font_montserrat_20, LV_PART_MAIN);
     lv_obj_set_style_text_color(s_time_label, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
-    lv_obj_align(s_time_label, LV_ALIGN_TOP_LEFT, 12, 8);
+    lv_obj_align(s_time_label, LV_ALIGN_TOP_MID, 0, 14);
     lv_label_set_text(s_time_label, "--:--");
 
-    s_wifi_label = lv_label_create(scr);
-    lv_obj_set_style_text_font(s_wifi_label, &lv_font_montserrat_16, LV_PART_MAIN);
-    lv_obj_set_style_text_color(s_wifi_label, lv_color_hex(0x9AD1FF), LV_PART_MAIN);
-    lv_obj_align(s_wifi_label, LV_ALIGN_TOP_RIGHT, -12, 12);
-    lv_label_set_text(s_wifi_label, "WiFi ...");
+    s_date_label = lv_label_create(scr);
+    lv_obj_set_style_text_font(s_date_label, &lv_font_montserrat_14, LV_PART_MAIN);
+    lv_obj_set_style_text_color(s_date_label, lv_color_hex(0x9AD1FF), LV_PART_MAIN);
+    lv_obj_align(s_date_label, LV_ALIGN_TOP_MID, 0, 40);
+    lv_label_set_text(s_date_label, "—");
 
-    /* Face: two eyes + mouth arc. */
+    /* WiFi widget (left): signal bars + dBm. Tap opens WiFi screen. */
+    lv_obj_t *wifi_box = lv_obj_create(scr);
+    lv_obj_set_size(wifi_box, WIFI_WIDGET_W, WIFI_WIDGET_H);
+    lv_obj_set_pos(wifi_box, WIFI_WIDGET_X, WIFI_WIDGET_Y);
+    lv_obj_set_style_bg_color(wifi_box, lv_color_hex(0x141B3A), LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(wifi_box, LV_OPA_COVER, LV_PART_MAIN);
+    lv_obj_set_style_border_width(wifi_box, 1, LV_PART_MAIN);
+    lv_obj_set_style_border_color(wifi_box, lv_color_hex(0x2A3550), LV_PART_MAIN);
+    lv_obj_set_style_radius(wifi_box, 8, LV_PART_MAIN);
+    lv_obj_clear_flag(wifi_box, LV_OBJ_FLAG_SCROLLABLE);
+    static const int bar_h[4] = { 8, 14, 20, 26 };
+    for (int i = 0; i < 4; i++) {
+        s_wifi_bars[i] = lv_obj_create(wifi_box);
+        lv_obj_set_size(s_wifi_bars[i], 6, bar_h[i]);
+        lv_obj_set_pos(s_wifi_bars[i], 4 + i * 10, 30 - bar_h[i]);
+        lv_obj_set_style_bg_color(s_wifi_bars[i], lv_color_hex(0x2A3550), LV_PART_MAIN);
+        lv_obj_set_style_bg_opa(s_wifi_bars[i], LV_OPA_COVER, LV_PART_MAIN);
+        lv_obj_set_style_border_width(s_wifi_bars[i], 0, LV_PART_MAIN);
+        lv_obj_set_style_radius(s_wifi_bars[i], 2, LV_PART_MAIN);
+        lv_obj_clear_flag(s_wifi_bars[i], LV_OBJ_FLAG_SCROLLABLE);
+    }
+    s_wifi_text = lv_label_create(wifi_box);
+    lv_obj_set_style_text_font(s_wifi_text, &lv_font_montserrat_14, LV_PART_MAIN);
+    lv_obj_set_style_text_color(s_wifi_text, lv_color_hex(0xDDDDDD), LV_PART_MAIN);
+    lv_obj_align(s_wifi_text, LV_ALIGN_BOTTOM_MID, 0, -3);
+    lv_label_set_text(s_wifi_text, "—");
+
+    /* Battery widget (right): fill bar + percentage, coloured by level. */
+    lv_obj_t *batt_box = lv_obj_create(scr);
+    lv_obj_set_size(batt_box, WIFI_WIDGET_W, WIFI_WIDGET_H);
+    lv_obj_set_pos(batt_box, 174, WIFI_WIDGET_Y);
+    lv_obj_set_style_bg_color(batt_box, lv_color_hex(0x141B3A), LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(batt_box, LV_OPA_COVER, LV_PART_MAIN);
+    lv_obj_set_style_border_width(batt_box, 1, LV_PART_MAIN);
+    lv_obj_set_style_border_color(batt_box, lv_color_hex(0x2A3550), LV_PART_MAIN);
+    lv_obj_set_style_radius(batt_box, 8, LV_PART_MAIN);
+    lv_obj_clear_flag(batt_box, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_t *batt_outline = lv_obj_create(batt_box);
+    lv_obj_set_size(batt_outline, 40, 16);
+    lv_obj_set_pos(batt_outline, 7, 4);
+    lv_obj_set_style_bg_color(batt_outline, lv_color_hex(0x0B1026), LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(batt_outline, LV_OPA_COVER, LV_PART_MAIN);
+    lv_obj_set_style_border_width(batt_outline, 1, LV_PART_MAIN);
+    lv_obj_set_style_border_color(batt_outline, lv_color_hex(0x9AD1FF), LV_PART_MAIN);
+    lv_obj_set_style_radius(batt_outline, 3, LV_PART_MAIN);
+    lv_obj_clear_flag(batt_outline, LV_OBJ_FLAG_SCROLLABLE);
+    s_batt_fill = lv_obj_create(batt_outline);
+    lv_obj_set_size(s_batt_fill, 0, 12);
+    lv_obj_set_pos(s_batt_fill, 2, 2);
+    lv_obj_set_style_bg_color(s_batt_fill, lv_color_hex(0x51FF8A), LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(s_batt_fill, LV_OPA_COVER, LV_PART_MAIN);
+    lv_obj_set_style_border_width(s_batt_fill, 0, LV_PART_MAIN);
+    lv_obj_set_style_radius(s_batt_fill, 2, LV_PART_MAIN);
+    lv_obj_clear_flag(s_batt_fill, LV_OBJ_FLAG_SCROLLABLE);
+    s_batt_text = lv_label_create(batt_box);
+    lv_obj_set_style_text_font(s_batt_text, &lv_font_montserrat_14, LV_PART_MAIN);
+    lv_obj_set_style_text_color(s_batt_text, lv_color_hex(0xDDDDDD), LV_PART_MAIN);
+    lv_obj_align(s_batt_text, LV_ALIGN_BOTTOM_MID, 0, -3);
+    lv_label_set_text(s_batt_text, "--%");
+
+    /* Face: two eyes + mouth arc, centred on (120, 120). */
     s_eye_l = lv_obj_create(scr);
     lv_obj_set_size(s_eye_l, 30, 34);
-    lv_obj_set_pos(s_eye_l, 72, 92);
+    lv_obj_set_pos(s_eye_l, 72, 80);
     lv_obj_set_style_bg_color(s_eye_l, lv_color_hex(0x66D9FF), LV_PART_MAIN);
     lv_obj_set_style_bg_opa(s_eye_l, LV_OPA_COVER, LV_PART_MAIN);
     lv_obj_set_style_border_width(s_eye_l, 0, LV_PART_MAIN);
@@ -195,7 +387,7 @@ esp_err_t display_manager_init(void) {
 
     s_eye_r = lv_obj_create(scr);
     lv_obj_set_size(s_eye_r, 30, 34);
-    lv_obj_set_pos(s_eye_r, 138, 92);
+    lv_obj_set_pos(s_eye_r, 138, 80);
     lv_obj_set_style_bg_color(s_eye_r, lv_color_hex(0x66D9FF), LV_PART_MAIN);
     lv_obj_set_style_bg_opa(s_eye_r, LV_OPA_COVER, LV_PART_MAIN);
     lv_obj_set_style_border_width(s_eye_r, 0, LV_PART_MAIN);
@@ -204,7 +396,7 @@ esp_err_t display_manager_init(void) {
 
     s_mouth = lv_arc_create(scr);
     lv_obj_set_size(s_mouth, 96, 48);
-    lv_obj_set_pos(s_mouth, 72, 148);
+    lv_obj_set_pos(s_mouth, 72, 128);
     lv_arc_set_range(s_mouth, 0, 360);
     lv_obj_set_style_arc_width(s_mouth, 6, LV_PART_INDICATOR);
     lv_obj_set_style_arc_color(s_mouth, lv_color_hex(0x66D9FF), LV_PART_INDICATOR);
@@ -212,24 +404,45 @@ esp_err_t display_manager_init(void) {
     lv_obj_clear_flag(s_mouth, LV_OBJ_FLAG_SCROLLABLE);
 
     s_text_label = lv_label_create(scr);
-    lv_obj_set_width(s_text_label, 210);
+    lv_obj_set_width(s_text_label, 120);
     lv_obj_set_style_text_font(s_text_label, &lv_font_montserrat_16, LV_PART_MAIN);
     lv_obj_set_style_text_color(s_text_label, lv_color_hex(0xDDDDDD), LV_PART_MAIN);
     lv_obj_set_style_text_align(s_text_label, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
     lv_label_set_long_mode(s_text_label, LV_LABEL_LONG_WRAP);
-    lv_obj_align(s_text_label, LV_ALIGN_BOTTOM_MID, 0, -14);
+    lv_obj_align(s_text_label, LV_ALIGN_BOTTOM_MID, 0, -12);
     lv_label_set_text(s_text_label, "ElBola llest");
 
-    s_batt_label = lv_label_create(scr);
-    lv_obj_set_style_text_font(s_batt_label, &lv_font_montserrat_16, LV_PART_MAIN);
-    lv_obj_set_style_text_color(s_batt_label, lv_color_hex(0xFFD166), LV_PART_MAIN);
-    lv_obj_align(s_batt_label, LV_ALIGN_BOTTOM_LEFT, 12, -14);
-    lv_label_set_text(s_batt_label, "🔋 --%");
+    /* WiFi detail screen. */
+    s_wifi_scr = lv_obj_create(NULL);
+    lv_obj_set_style_bg_color(s_wifi_scr, lv_color_hex(0x0B1026), LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(s_wifi_scr, LV_OPA_COVER, LV_PART_MAIN);
+    lv_obj_t *wd_title = lv_label_create(s_wifi_scr);
+    lv_obj_set_style_text_font(wd_title, &lv_font_montserrat_20, LV_PART_MAIN);
+    lv_obj_set_style_text_color(wd_title, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
+    lv_obj_align(wd_title, LV_ALIGN_TOP_MID, 0, 14);
+    lv_label_set_text(wd_title, "WiFi");
+    lv_obj_t *back_btn = lv_btn_create(s_wifi_scr);
+    lv_obj_set_size(back_btn, BACK_BTN_W, BACK_BTN_H);
+    lv_obj_set_pos(back_btn, BACK_BTN_X, BACK_BTN_Y);
+    lv_obj_set_style_bg_color(back_btn, lv_color_hex(0x141B3A), LV_PART_MAIN);
+    lv_obj_t *back_lbl = lv_label_create(back_btn);
+    lv_obj_center(back_lbl);
+    lv_label_set_text(back_lbl, "Tornar");
+    static const int wd_y[5] = { 86, 112, 138, 164, 190 };
+    lv_obj_t **wd_lbls[5] = { &s_wd_mode, &s_wd_state, &s_wd_ssid, &s_wd_ip, &s_wd_rssi };
+    for (int i = 0; i < 5; i++) {
+        *wd_lbls[i] = lv_label_create(s_wifi_scr);
+        lv_obj_set_style_text_font(*wd_lbls[i], &lv_font_montserrat_16, LV_PART_MAIN);
+        lv_obj_set_style_text_color(*wd_lbls[i], lv_color_hex(0xDDDDDD), LV_PART_MAIN);
+        lv_obj_align(*wd_lbls[i], LV_ALIGN_TOP_MID, 0, wd_y[i]);
+        lv_label_set_text(*wd_lbls[i], "—");
+    }
 
     apply_face();
     lv_timer_create(anim_timer_cb, 140, NULL);
     lvgl_port_unlock();
 
+    touch_manager_set_tap_cb(on_tap, NULL);
     s_inited = true;
     ESP_LOGI(TAG, "Pantalla GC9A01 240x240 + LVGL llesta");
     return ESP_OK;
@@ -259,54 +472,39 @@ void display_manager_set_text(const char *text) {
     lvgl_port_unlock();
 }
 
-void display_manager_set_battery(int percent, bool charging) {
-    if (!s_inited) return;
-    if (!lvgl_port_lock(0)) return;
-    if (s_batt_label) {
-        char buf[24];
-        snprintf(buf, sizeof(buf), "%s %d%%", charging ? "⚡" : "🔋", percent);
-        lv_label_set_text(s_batt_label, buf);
-    }
-    lvgl_port_unlock();
-}
-
-void display_manager_set_wifi(int rssi, bool connected) {
-    if (!s_inited) return;
-    if (!lvgl_port_lock(0)) return;
-    if (s_wifi_label) {
-        char buf[32];
-        if (connected) snprintf(buf, sizeof(buf), "WiFi %d dBm", rssi);
-        else snprintf(buf, sizeof(buf), "Sense WiFi");
-        lv_label_set_text(s_wifi_label, buf);
-    }
-    lvgl_port_unlock();
-}
-
 void display_manager_tick(void) {
     if (!s_inited) return;
     time_t t = time(NULL);
     struct tm tmv;
-    if (localtime_r(&t, &tmv) && tmv.tm_year >= 124) { /* 2024+ */
-        char buf[16];
-        snprintf(buf, sizeof(buf), "%02d:%02d", tmv.tm_hour, tmv.tm_min);
-        if (lvgl_port_lock(0)) {
-            if (s_time_label) lv_label_set_text(s_time_label, buf);
-            lvgl_port_unlock();
-        }
-    }
+    bool have_time = localtime_r(&t, &tmv) && tmv.tm_year >= 124; /* 2024+ */
+    int pct = -1;
+    bool charging = false;
     if (s_adc) {
         int raw = 0;
         if (adc_oneshot_read(s_adc, ADC_CHANNEL_0, &raw) == ESP_OK) {
             float vbat = (float)raw / 4095.0f * 3.3f * 2.0f; /* assumed 1:2 divider */
-            int pct = (int)((vbat - 3.3f) / (4.2f - 3.3f) * 100.0f);
+            pct = (int)((vbat - 3.3f) / (4.2f - 3.3f) * 100.0f);
             if (pct < 0) pct = 0;
             if (pct > 100) pct = 100;
-            bool charging = gpio_get_level(BATTERY_CHARGING_PIN) == 1;
-            static int tick_count = 0;
-            if (++tick_count % 5 == 0)
-                ESP_LOGI(TAG, "bateria raw=%d v=%.2f pct=%d charging=%d", raw, (double)vbat, pct, (int)charging);
-            display_manager_set_battery(pct, charging);
+            charging = gpio_get_level(BATTERY_CHARGING_PIN) == 1;
         }
     }
-    display_manager_set_wifi(wifi_manager_get_rssi(), wifi_manager_is_connected());
+    if (!lvgl_port_lock(0)) return;
+    if (have_time) {
+        static const char *months[] = { "gen", "feb", "mar", "abr", "mai", "jun",
+                                        "jul", "ago", "set", "oct", "nov", "des" };
+        char buf[16];
+        snprintf(buf, sizeof(buf), "%02d:%02d", tmv.tm_hour, tmv.tm_min);
+        if (s_time_label) lv_label_set_text(s_time_label, buf);
+        if (s_date_label) {
+            char dbuf[20];
+            snprintf(dbuf, sizeof(dbuf), "%d %s %d", tmv.tm_mday,
+                     months[tmv.tm_mon], tmv.tm_year + 1900);
+            lv_label_set_text(s_date_label, dbuf);
+        }
+    }
+    update_wifi_widget(wifi_manager_get_rssi(), wifi_manager_is_connected());
+    if (pct >= 0) update_battery_widget(pct, charging);
+    if (s_wifi_scr && lv_screen_active() == s_wifi_scr) refresh_wifi_screen();
+    lvgl_port_unlock();
 }

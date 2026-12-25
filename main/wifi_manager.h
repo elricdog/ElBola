@@ -16,3 +16,4 @@ bool wifi_manager_is_connected(void);
 void wifi_manager_get_ip(char *out, size_t out_len);
 int wifi_manager_get_rssi(void);
 void wifi_manager_get_ap_ssid(char *out, size_t out_len);
+void wifi_manager_get_sta_ssid(char *out, size_t out_len);

@@ -7,50 +7,44 @@
 #include "driver/i2c_master.h"
 #include "driver/gpio.h"
 #include "board_config.h"
-#include "voice_turn.h"
 
 static const char *TAG = "touch";
 #define CST816D_ADDR 0x15
 
 static bool s_ready = false;
 static uint32_t s_tap_count = 0;
-static bool s_turn_running = false;
 static i2c_master_dev_handle_t s_dev = NULL;
+static touch_tap_cb_t s_tap_cb = NULL;
+static void *s_tap_ctx = NULL;
 
 static esp_err_t cst_read_reg(uint8_t reg, uint8_t *buf, size_t len) {
     return i2c_master_transmit_receive(s_dev, &reg, 1, buf, len, pdMS_TO_TICKS(100));
-}
-
-static void voice_turn_task(void *arg) {
-    (void)arg;
-    voice_turn_result_t res;
-    esp_err_t err = voice_turn_run("veu", 4000, &res);
-    if (res.reply) free(res.reply);
-    if (err != ESP_OK) ESP_LOGW(TAG, "Torn de veu per tàctil fallit: %s", esp_err_to_name(err));
-    s_turn_running = false;
-    vTaskDelete(NULL);
 }
 
 static void touch_poll_task(void *arg) {
     (void)arg;
     bool pressed = false;
     int64_t press_start = 0;
+    int tap_x = 0, tap_y = 0;
     while (1) {
         uint8_t points = 0;
         if (cst_read_reg(0x02, &points, 1) == ESP_OK) {
             if (points > 0 && !pressed) {
                 pressed = true;
                 press_start = esp_timer_get_time() / 1000;
+                /* Touch data is only valid while pressed: read now. */
+                uint8_t xy[4] = {0};
+                if (cst_read_reg(0x03, xy, sizeof(xy)) == ESP_OK) {
+                    tap_x = ((xy[0] & 0x0F) << 8) | xy[1];
+                    tap_y = ((xy[2] & 0x0F) << 8) | xy[3];
+                }
             } else if (points == 0 && pressed) {
                 pressed = false;
                 int64_t dur = esp_timer_get_time() / 1000 - press_start;
                 if (dur < 500) { /* short tap */
                     s_tap_count++;
-                    ESP_LOGI(TAG, "Toc detectat (%u ms) -> torn de veu", (unsigned)dur);
-                    if (!s_turn_running) {
-                        s_turn_running = true;
-                        xTaskCreate(voice_turn_task, "voice_touch", 8192, NULL, 4, NULL);
-                    }
+                    ESP_LOGI(TAG, "Toc detectat (%u ms) a (%d,%d)", (unsigned)dur, tap_x, tap_y);
+                    if (s_tap_cb) s_tap_cb(tap_x, tap_y, s_tap_ctx);
                 }
             }
         }
@@ -102,9 +96,13 @@ esp_err_t touch_manager_init(void) {
     }
     s_ready = true;
     xTaskCreate(touch_poll_task, "touch_poll", 4096, NULL, 3, NULL);
-    ESP_LOGI(TAG, "Tàctil CST816D llest (toc curt = torn de veu)");
+    ESP_LOGI(TAG, "Tàctil CST816D llest (toc curt -> callback)");
     return ESP_OK;
 }
 
 bool touch_manager_is_ready(void) { return s_ready; }
 uint32_t touch_manager_tap_count(void) { return s_tap_count; }
+void touch_manager_set_tap_cb(touch_tap_cb_t cb, void *ctx) {
+    s_tap_cb = cb;
+    s_tap_ctx = ctx;
+}
