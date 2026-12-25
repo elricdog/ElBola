@@ -13,8 +13,16 @@ dependencies:
     source:
       type: idf
     version: 5.3.2
+  wolfssl/wolfssl:
+    component_hash: 4d619e882c19d967bbaa53302e3bd2bdb8c611b5efb13302171aace809fccfdf
+    dependencies: []
+    source:
+      registry_url: https://components.espressif.com/
+      type: service
+    version: 5.8.2~1
 direct_dependencies:
 - espressif/mdns
-manifest_hash: 9b1cb61742e595ab607c94d397e1e84d2ad7442e3af888d99c24bceb9397b75d
+- wolfssl/wolfssl
+manifest_hash: 7efa08944cbc96a6131f2d40d2a6d825e822ce1f92693bef5d97d2785d8c83c7
 target: esp32s3
 version: 2.0.0

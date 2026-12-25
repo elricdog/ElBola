@@ -4,20 +4,28 @@ idf_component_register(
         "config_store.c"
         "wifi_manager.c"
         "ble_manager.c"
+        "llm_client.c"
+        "session_store.c"
+        "conversation.c"
         "web_server.c"
     EMBED_TXTFILES
         "web/index.html"
         "web/app.js"
         "web/style.css"
+        "server_ca.pem"
     INCLUDE_DIRS "."
     REQUIRES
         esp_http_server
+        esp_driver_uart
         esp_wifi
         esp_netif
         esp_event
         nvs_flash
         bt
         esp_psram
+        esp_http_client
+        mbedtls
+        spiffs
         json
         mdns
 )

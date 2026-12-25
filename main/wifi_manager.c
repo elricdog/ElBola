@@ -5,6 +5,7 @@
 #include "esp_event.h"
 #include "esp_netif.h"
 #include "esp_mac.h"
+#include "esp_sntp.h"
 #include "mdns.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -34,6 +35,12 @@ static void on_ip_event(void *arg, esp_event_base_t base, int32_t id, void *data
         ip_event_got_ip_t *event = (ip_event_got_ip_t *)data;
         s_connected = true;
         ESP_LOGI(TAG, "STA connectat, IP: " IPSTR, IP2STR(&event->ip_info.ip));
+        if (esp_sntp_get_sync_status() == SNTP_SYNC_STATUS_RESET) {
+            esp_sntp_setoperatingmode(SNTP_OPMODE_POLL);
+            esp_sntp_setservername(0, "pool.ntp.org");
+            esp_sntp_init();
+            ESP_LOGI(TAG, "SNTP iniciat (pool.ntp.org)");
+        }
     }
 }
 

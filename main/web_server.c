@@ -1,8 +1,10 @@
 #include "web_server.h"
 #include <string.h>
 #include <stdio.h>
+#include <time.h>
 #include "esp_log.h"
 #include "esp_http_server.h"
+#include "esp_sntp.h"
 #include "esp_chip_info.h"
 #include "esp_mac.h"
 #include "esp_psram.h"
@@ -11,6 +13,9 @@
 #include "config_store.h"
 #include "wifi_manager.h"
 #include "ble_manager.h"
+#include "session_store.h"
+#include "conversation.h"
+#include "llm_client.h"
 
 static const char *TAG = "web_server";
 
@@ -80,7 +85,7 @@ static esp_err_t handle_config_get(httpd_req_t *req) {
         cfg.wifi_ssid, cfg.endpoint_url, cfg.llm_model, cfg.stt_model, cfg.stt_language,
         cfg.tts_voice, cfg.api_key[0] ? "true" : "false",
         cfg.ble_enabled ? "true" : "false", cfg.ble_advertise ? "true" : "false",
-        (unsigned long)cfg.ble_scan_duration_ms);
+        (unsigned long)cfg.ble_scan_ms);
     return send_json(req, buf);
 }
 
@@ -108,13 +113,14 @@ static esp_err_t handle_config_post(httpd_req_t *req) {
     GET_BOOL(ble_advertise, "ble_advertise");
     item = cJSON_GetObjectItem(root, "ble_scan_duration_ms");
     if (cJSON_IsNumber(item) && item->valuedouble >= 1000 && item->valuedouble <= 60000)
-        cfg.ble_scan_duration_ms = (uint32_t)item->valuedouble;
+        cfg.ble_scan_ms = (uint32_t)item->valuedouble;
     #undef GET_STR
     #undef GET_BOOL
     cJSON_Delete(root);
     esp_err_t err = config_store_set(&cfg);
     if (err != ESP_OK) return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "No s'ha pogut guardar");
     ble_manager_set_enabled(cfg.ble_enabled);
+    if (cfg.wifi_ssid[0]) wifi_manager_connect_sta(cfg.wifi_ssid, cfg.wifi_pass);
     return send_json(req, "{\"ok\":true}");
 }
 
@@ -199,13 +205,231 @@ static esp_err_t handle_health(httpd_req_t *req) {
     return send_json(req, "{\"ok\":true,\"service\":\"elbola-web\"}");
 }
 
+static esp_err_t handle_sessions_list(httpd_req_t *req) {
+    char *buf = malloc(8192);
+    if (!buf) return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Sense memòria");
+    session_store_list_json(buf, 8192);
+    esp_err_t err = send_json(req, buf);
+    free(buf);
+    return err;
+}
+
+static esp_err_t handle_sessions_create(httpd_req_t *req) {
+    char drain[64];
+    int remaining = req->content_len;
+    while (remaining > 0) {
+        int r = httpd_req_recv(req, drain, remaining < (int)sizeof(drain) ? remaining : (int)sizeof(drain));
+        if (r <= 0) break;
+        remaining -= r;
+    }
+    char id[24] = {0};
+    if (session_store_create_id(id, sizeof(id)) != ESP_OK)
+        return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "No s'ha pogut crear");
+    char buf[128];
+    snprintf(buf, sizeof(buf), "{\"id\":\"%s\"}", id);
+    return send_json(req, buf);
+}
+
+static const char *session_id_from_uri(httpd_req_t *req, char *out, size_t len) {
+    const char *uri = req->uri;
+    const char *slash = strrchr(uri, '/');
+    if (!slash || !slash[1]) return NULL;
+    strncpy(out, slash + 1, len - 1);
+    out[len - 1] = '\0';
+    return out[0] ? out : NULL;
+}
+
+static esp_err_t handle_session_get(httpd_req_t *req) {
+    char id[24];
+    if (!session_id_from_uri(req, id, sizeof(id)))
+        return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Falta l'id");
+    chat_session_t *s = NULL;
+    if (session_store_get_alloc(id, &s) != ESP_OK)
+        return httpd_resp_send_err(req, HTTPD_404_NOT_FOUND, "Sessió no trobada");
+    cJSON *root = cJSON_CreateObject();
+    cJSON_AddStringToObject(root, "id", s->id);
+    cJSON_AddStringToObject(root, "title", s->title);
+    cJSON_AddNumberToObject(root, "created", (double)s->created);
+    cJSON_AddNumberToObject(root, "updated", (double)s->updated);
+    cJSON *msgs = cJSON_CreateArray();
+    for (int i = 0; i < s->message_count; i++) {
+        cJSON *m = cJSON_CreateObject();
+        cJSON_AddStringToObject(m, "role", s->messages[i].role);
+        cJSON_AddStringToObject(m, "content", s->messages[i].content);
+        cJSON_AddStringToObject(m, "source", s->messages[i].source);
+        cJSON_AddNumberToObject(m, "ts", (double)s->messages[i].ts);
+        cJSON_AddItemToArray(msgs, m);
+    }
+    cJSON_AddItemToObject(root, "messages", msgs);
+    char *json = cJSON_PrintUnformatted(root);
+    cJSON_Delete(root);
+    esp_err_t err = send_json(req, json);
+    free(json);
+    free(s);
+    return err;
+}
+
+static esp_err_t handle_session_delete(httpd_req_t *req) {
+    char id[24];
+    if (!session_id_from_uri(req, id, sizeof(id)))
+        return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Falta l'id");
+    if (session_store_delete(id) != ESP_OK)
+        return httpd_resp_send_err(req, HTTPD_404_NOT_FOUND, "Sessió no trobada");
+    return send_json(req, "{\"ok\":true}");
+}
+
+typedef struct {
+    httpd_req_t *req;
+    char session_id[24];
+} chat_sse_ctx_t;
+
+static void chat_sse_token(const char *token, void *ctx_) {
+    chat_sse_ctx_t *c = (chat_sse_ctx_t *)ctx_;
+    cJSON *ev = cJSON_CreateObject();
+    cJSON_AddStringToObject(ev, "type", "token");
+    cJSON_AddStringToObject(ev, "text", token);
+    char *json = cJSON_PrintUnformatted(ev);
+    cJSON_Delete(ev);
+    char line[4200];
+    snprintf(line, sizeof(line), "data: %s\n\n", json);
+    free(json);
+    httpd_resp_send_chunk(c->req, line, strlen(line));
+}
+
+static void chat_sse_done(void *ctx_) {
+    chat_sse_ctx_t *c = (chat_sse_ctx_t *)ctx_;
+    char line[128];
+    snprintf(line, sizeof(line), "data: {\"type\":\"done\",\"session_id\":\"%s\"}\n\n", c->session_id);
+    httpd_resp_send_chunk(c->req, line, strlen(line));
+}
+
+static void chat_sse_error(const char *msg, void *ctx_) {
+    chat_sse_ctx_t *c = (chat_sse_ctx_t *)ctx_;
+    cJSON *ev = cJSON_CreateObject();
+    cJSON_AddStringToObject(ev, "type", "error");
+    cJSON_AddStringToObject(ev, "message", msg);
+    char *json = cJSON_PrintUnformatted(ev);
+    cJSON_Delete(ev);
+    char line[512];
+    snprintf(line, sizeof(line), "data: %s\n\n", json);
+    free(json);
+    httpd_resp_send_chunk(c->req, line, strlen(line));
+}
+
+static esp_err_t handle_chat(httpd_req_t *req) {
+    char body[2048];
+    int len = httpd_req_recv(req, body, sizeof(body) - 1);
+    if (len <= 0) return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Cos buit");
+    body[len] = '\0';
+    cJSON *root = cJSON_Parse(body);
+    if (!root) return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "JSON invalid");
+    cJSON *msg = cJSON_GetObjectItem(root, "message");
+    cJSON *sid = cJSON_GetObjectItem(root, "session_id");
+    if (!cJSON_IsString(msg) || !msg->valuestring || !*msg->valuestring) {
+        cJSON_Delete(root);
+        return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Falta message");
+    }
+    char message[1024];
+    strncpy(message, msg->valuestring, sizeof(message) - 1);
+    char session_id[24] = {0};
+    if (cJSON_IsString(sid) && sid->valuestring) strncpy(session_id, sid->valuestring, sizeof(session_id) - 1);
+    cJSON_Delete(root);
+
+    httpd_resp_set_type(req, "text/event-stream");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-cache");
+    httpd_resp_set_hdr(req, "Connection", "keep-alive");
+    ESP_LOGI(TAG, "Chat: sessio='%s' missatge='%s'", session_id, message);
+    chat_sse_ctx_t sse_ctx = { .req = req, .session_id = {0} };
+    conversation_cb_t cb = { .on_token = chat_sse_token, .on_done = chat_sse_done, .on_error = chat_sse_error };
+    char out_id[24] = {0};
+    esp_err_t err = conversation_send(session_id, message, "web", &cb, &sse_ctx, out_id, sizeof(out_id));
+    if (!err) {
+        /* Ensure the done event carries the final session id. */
+        char line[128];
+        snprintf(line, sizeof(line), "data: {\"type\":\"session\",\"session_id\":\"%s\"}\n\n", out_id);
+        httpd_resp_send_chunk(req, line, strlen(line));
+    }
+    httpd_resp_send_chunk(req, NULL, 0);
+    return ESP_OK;
+}
+
+static esp_err_t handle_tts(httpd_req_t *req) {
+    char body[2048];
+    int len = httpd_req_recv(req, body, sizeof(body) - 1);
+    if (len <= 0) return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Cos buit");
+    body[len] = '\0';
+    cJSON *root = cJSON_Parse(body);
+    if (!root) return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "JSON invalid");
+    cJSON *text = cJSON_GetObjectItem(root, "text");
+    cJSON *voice = cJSON_GetObjectItem(root, "voice");
+    if (!cJSON_IsString(text) || !text->valuestring) { cJSON_Delete(root); return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Falta text"); }
+    char text_copy[1024];
+    strncpy(text_copy, text->valuestring, sizeof(text_copy) - 1);
+    char voice_copy[48] = {0};
+    if (cJSON_IsString(voice) && voice->valuestring) strncpy(voice_copy, voice->valuestring, sizeof(voice_copy) - 1);
+    cJSON_Delete(root);
+    uint8_t *wav = NULL;
+    size_t wav_len = 0;
+    if (llm_tts(text_copy, voice_copy[0] ? voice_copy : NULL, &wav, &wav_len) != ESP_OK)
+        return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "TTS fallit");
+    httpd_resp_set_type(req, "audio/wav");
+    esp_err_t err = httpd_resp_send(req, (const char *)wav, wav_len);
+    free(wav);
+    return err;
+}
+
+static esp_err_t handle_stt(httpd_req_t *req) {
+    size_t content_len = req->content_len;
+    if (content_len <= 0 || content_len > 1048576)
+        return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Mida d'àudio no vàlida");
+    uint8_t *body = malloc(content_len);
+    if (!body) return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Sense memòria");
+    int received = 0;
+    while ((size_t)received < content_len) {
+        int r = httpd_req_recv(req, (char *)body + received, content_len - received);
+        if (r <= 0) { free(body); return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Rebuig incomplet"); }
+        received += r;
+    }
+    /* Extract the first file part: bytes after the first CRLFCRLF up to CRLF--. */
+    uint8_t *start = NULL;
+    for (size_t i = 0; i + 3 < (size_t)received; i++) {
+        if (body[i] == '\r' && body[i + 1] == '\n' && body[i + 2] == '\r' && body[i + 3] == '\n') { start = body + i + 4; break; }
+    }
+    uint8_t *end = NULL;
+    for (size_t i = (size_t)received; i > 3; i--) {
+        if (body[i - 3] == '\r' && body[i - 2] == '\n' && body[i - 1] == '-' && body[i] == '-') { end = body + i - 3; break; }
+    }
+    if (!start || !end || end <= start) { free(body); return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Multipart invàlid"); }
+    char text[2048];
+    esp_err_t err = llm_transcribe(start, end - start, "upload.wav", "ca", text, sizeof(text));
+    free(body);
+    if (err != ESP_OK) return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "STT fallit");
+    char buf[2200];
+    snprintf(buf, sizeof(buf), "{\"text\":\"%s\"}", text);
+    return send_json(req, buf);
+}
+
+static esp_err_t handle_time(httpd_req_t *req) {
+    time_t t = time(NULL);
+    char buf[160];
+    snprintf(buf, sizeof(buf), "{\"epoch\":%lld,\"sntp_status\":%d}",
+             (long long)t, (int)esp_sntp_get_sync_status());
+    return send_json(req, buf);
+}
+
+static esp_err_t handle_llm_health(httpd_req_t *req) {
+    bool ok = false;
+    llm_health(&ok);
+    return send_json(req, ok ? "{\"ok\":true,\"endpoint\":\"up\"}" : "{\"ok\":false,\"endpoint\":\"down\"}");
+}
+
 esp_err_t web_server_start(void) {
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
     cfg.server_port = 80;
     cfg.max_open_sockets = 7;
-    cfg.max_uri_handlers = 20;
+    cfg.max_uri_handlers = 32;
     cfg.lru_purge_enable = true;
-    cfg.stack_size = 8192;
+    cfg.stack_size = 16384;
     ESP_ERROR_CHECK(httpd_start(&s_server, &cfg));
 
     const httpd_uri_t uris[] = {
@@ -223,6 +447,15 @@ esp_err_t web_server_start(void) {
         { .uri = "/api/ble/stop_scan", .method = HTTP_POST, .handler = handle_ble_stop_scan },
         { .uri = "/api/ble/connect", .method = HTTP_POST, .handler = handle_ble_connect },
         { .uri = "/api/ble/disconnect", .method = HTTP_POST, .handler = handle_ble_disconnect },
+        { .uri = "/api/sessions", .method = HTTP_GET, .handler = handle_sessions_list },
+        { .uri = "/api/sessions", .method = HTTP_POST, .handler = handle_sessions_create },
+        { .uri = "/api/sessions/*", .method = HTTP_GET, .handler = handle_session_get },
+        { .uri = "/api/sessions/*", .method = HTTP_DELETE, .handler = handle_session_delete },
+        { .uri = "/api/chat", .method = HTTP_POST, .handler = handle_chat },
+        { .uri = "/api/tts", .method = HTTP_POST, .handler = handle_tts },
+        { .uri = "/api/stt", .method = HTTP_POST, .handler = handle_stt },
+        { .uri = "/api/llm/health", .method = HTTP_GET, .handler = handle_llm_health },
+        { .uri = "/api/time", .method = HTTP_GET, .handler = handle_time },
     };
     for (size_t i = 0; i < sizeof(uris) / sizeof(uris[0]); i++) {
         ESP_ERROR_CHECK(httpd_register_uri_handler(s_server, &uris[i]));

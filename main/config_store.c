@@ -16,7 +16,7 @@ static void config_defaults(elbola_config_t *cfg) {
     snprintf(cfg->tts_voice, sizeof(cfg->tts_voice), "%s", ELBOLA_DEFAULT_TTS_VOICE);
     cfg->ble_enabled = true;
     cfg->ble_advertise = true;
-    cfg->ble_scan_duration_ms = 10000;
+    cfg->ble_scan_ms = 10000;
 }
 
 static esp_err_t nvs_get_str_safe(nvs_handle_t h, const char *key, char *out, size_t len) {
@@ -33,18 +33,8 @@ esp_err_t config_store_init(void) {
         err = nvs_flash_init();
     }
     ESP_ERROR_CHECK(err);
-    elbola_config_t cfg;
-    config_defaults(&cfg);
-    /* Seed defaults only if the namespace is still empty. */
-    nvs_handle_t h;
-    if (nvs_open(NS, NVS_READONLY, &h) == ESP_OK) {
-        char probe[8];
-        if (nvs_get_str_safe(h, "endpoint_url", probe, sizeof(probe)) != ESP_OK) {
-            nvs_close(h);
-            return config_store_set(&cfg);
-        }
-        nvs_close(h);
-    }
+    /* Do NOT seed defaults here: config_store_get() already falls back
+     * per-field to defaults, and seeding would overwrite saved WiFi creds. */
     return ESP_OK;
 }
 
@@ -66,8 +56,8 @@ esp_err_t config_store_get(elbola_config_t *cfg) {
     if (nvs_get_u8(h, "ble_enabled", &v) == ESP_OK) cfg->ble_enabled = v != 0;
     if (nvs_get_u8(h, "ble_advertise", &v) == ESP_OK) cfg->ble_advertise = v != 0;
     uint32_t u;
-    if (nvs_get_u32(h, "ble_scan_duration_ms", &u) == ESP_OK && u >= 1000 && u <= 60000)
-        cfg->ble_scan_duration_ms = u;
+    if (nvs_get_u32(h, "ble_scan_ms", &u) == ESP_OK && u >= 1000 && u <= 60000)
+        cfg->ble_scan_ms = u;
     nvs_close(h);
     /* Fall back to defaults for fields left empty by older firmware. */
     if (!cfg->endpoint_url[0]) snprintf(cfg->endpoint_url, sizeof(cfg->endpoint_url), "%s", ELBOLA_DEFAULT_ENDPOINT);
@@ -93,7 +83,7 @@ esp_err_t config_store_set(const elbola_config_t *cfg) {
     nvs_set_str(h, "tts_voice", cfg->tts_voice);
     nvs_set_u8(h, "ble_enabled", cfg->ble_enabled ? 1 : 0);
     nvs_set_u8(h, "ble_advertise", cfg->ble_advertise ? 1 : 0);
-    nvs_set_u32(h, "ble_scan_duration_ms", cfg->ble_scan_duration_ms);
+    nvs_set_u32(h, "ble_scan_ms", cfg->ble_scan_ms);
     err = nvs_commit(h);
     nvs_close(h);
     if (err == ESP_OK) ESP_LOGI(TAG, "Configuracio guardada (SSID='%s', BLE=%d)", cfg->wifi_ssid, cfg->ble_enabled);

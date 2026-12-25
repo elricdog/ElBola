@@ -8,6 +8,7 @@ function showPage(name) {
   if (name === 'bluetooth') refreshBle();
   if (name === 'dashboard') refreshDashboard();
   if (name === 'config') loadConfig();
+  if (name === 'chat') loadSessions();
 }
 $$('nav button').forEach(b => b.addEventListener('click', () => showPage(b.dataset.page)));
 
@@ -172,6 +173,131 @@ $('#btnSaveConfig').addEventListener('click', async () => {
     $('#configMsg').textContent = 'Configuració desada. Reinicia el dispositiu per aplicar el canvi de WiFi.';
     $('#cfgApiKey').value = '';
   } catch (e) { $('#configMsg').textContent = 'Error en desar: ' + e.message; }
+});
+
+/* ---------- XAT (Fase 2a) ---------- */
+let currentSessionId = null;
+let lastAssistantText = '';
+
+function renderMessage(role, content, source) {
+  const div = document.createElement('div');
+  div.className = 'msg ' + role;
+  div.innerHTML = `<div class="who">${role === 'user' ? 'Tu' : 'ElBola'}${source ? ' · ' + source : ''}</div>`;
+  div.appendChild(document.createTextNode(content));
+  $('#chatMessages').appendChild(div);
+  $('#chatMessages').scrollTop = $('#chatMessages').scrollHeight;
+  return div;
+}
+
+async function loadSessions() {
+  try {
+    const sessions = await api('/api/sessions');
+    const ul = $('#sessionList');
+    ul.innerHTML = '';
+    if (!sessions.length) ul.innerHTML = '<li class="muted">Sense sessions encara.</li>';
+    sessions.forEach(s => {
+      const li = document.createElement('li');
+      if (s.id === currentSessionId) li.className = 'active';
+      li.innerHTML = `${s.title}<small>${s.message_count} missatges · ${new Date(s.updated * 1000).toLocaleString('ca-ES')}</small>`;
+      li.addEventListener('click', () => openSession(s.id));
+      ul.appendChild(li);
+    });
+  } catch (e) { /* sense resposta */ }
+}
+
+async function openSession(id) {
+  currentSessionId = id;
+  $('#chatMessages').innerHTML = '';
+  try {
+    const s = await api('/api/sessions/' + id);
+    s.messages.forEach(m => {
+      if (m.role === 'user' || m.role === 'assistant') {
+        renderMessage(m.role, m.content, m.source);
+        if (m.role === 'assistant') lastAssistantText = m.content;
+      }
+    });
+  } catch (e) { $('#chatMessages').innerHTML = '<p class="muted">No s\'ha pogut carregar la sessió.</p>'; }
+  loadSessions();
+}
+
+$('#btnNewSession').addEventListener('click', async () => {
+  try {
+    const s = await api('/api/sessions', { method: 'POST' });
+    currentSessionId = s.id;
+    $('#chatMessages').innerHTML = '';
+    loadSessions();
+  } catch (e) { alert('No s\'ha pogut crear la sessió: ' + e.message); }
+});
+
+$('#chatForm').addEventListener('submit', async (ev) => {
+  ev.preventDefault();
+  const text = $('#chatInput').value.trim();
+  if (!text) return;
+  $('#chatInput').value = '';
+  renderMessage('user', text, 'web');
+  const assistantEl = renderMessage('assistant', '', 'web');
+  $('#chatStatus').textContent = 'Pensant…';
+  try {
+    const res = await fetch('/api/chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ session_id: currentSessionId, message: text }),
+    });
+    if (!res.ok || !res.body) throw new Error('HTTP ' + res.status);
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const parts = buffer.split('\n\n');
+      buffer = parts.pop();
+      for (const part of parts) {
+        const line = part.trim();
+        if (!line.startsWith('data:')) continue;
+        try {
+          const ev2 = JSON.parse(line.slice(5).trim());
+          if (ev2.type === 'token') {
+            assistantEl.lastChild.textContent += ev2.text;
+            lastAssistantText += ev2.text;
+            $('#chatMessages').scrollTop = $('#chatMessages').scrollHeight;
+          } else if (ev2.type === 'session') {
+            currentSessionId = ev2.session_id;
+          } else if (ev2.type === 'error') {
+            assistantEl.lastChild.textContent = '⚠ ' + ev2.message;
+          }
+        } catch (e) { /* chunk parcial */ }
+      }
+    }
+    $('#chatStatus').textContent = '';
+    loadSessions();
+  } catch (e) {
+    assistantEl.lastChild.textContent = '⚠ Error: ' + e.message;
+    $('#chatStatus').textContent = '';
+  }
+});
+
+$('#btnSpeakLast').addEventListener('click', async () => {
+  if (!lastAssistantText) { alert('Encara no hi ha cap resposta per llegir.'); return; }
+  try {
+    const res = await fetch('/api/tts', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: lastAssistantText }),
+    });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const blob = await res.blob();
+    const audio = new Audio(URL.createObjectURL(blob));
+    audio.play();
+  } catch (e) { alert('TTS fallit: ' + e.message); }
+});
+
+$('#btnCheckEndpoint').addEventListener('click', async () => {
+  try {
+    const r = await api('/api/llm/health');
+    $('#chatStatus').textContent = r.endpoint === 'up' ? '✓ Endpoint en línia' : '✗ Endpoint no respon';
+  } catch (e) { $('#chatStatus').textContent = '✗ Error comprovant l\'endpoint'; }
 });
 
 refreshDashboard();

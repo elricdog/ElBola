@@ -91,7 +91,28 @@
     <!-- CHAT -->
     <section id="page-chat" class="page">
       <h1>Xat</h1>
-      <div class="panel empty">El xat sincronitzat veu ↔ web s'activarà a la Fase 2 (STT + LLM + TTS amb l'endpoint OpenAI-compatible).</div>
+      <div class="chat-layout">
+        <div class="sessions-panel">
+          <div class="panel-head">
+            <h2>Sessions</h2>
+            <button id="btnNewSession" class="primary">+ Nova</button>
+          </div>
+          <ul id="sessionList" class="session-list"></ul>
+          <p class="muted">Les sessions es comparteixen amb la veu del dispositiu (Fase 2b: micròfon/altaveu).</p>
+        </div>
+        <div class="chat-panel panel">
+          <div id="chatMessages" class="chat-messages"></div>
+          <form id="chatForm">
+            <input id="chatInput" type="text" placeholder="Escriu en català…" autocomplete="off">
+            <button type="submit" class="primary">Enviar</button>
+          </form>
+          <div class="chat-actions">
+            <button id="btnSpeakLast">🔊 Llegir última resposta (TTS)</button>
+            <button id="btnCheckEndpoint">Comprovar endpoint</button>
+            <span id="chatStatus" class="muted"></span>
+          </div>
+        </div>
+      </div>
     </section>
 
     <!-- FILES -->
