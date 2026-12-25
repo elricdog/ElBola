@@ -25,11 +25,13 @@ endpoint OpenAI-compatible i sistema MCP amb plugins.
 TTS veu catalana `omni-dona`. La clau API **no** es guarda al repo: introduïu-la
 una vegada des de la web (Configuració) i es desa a NVS.
 
-> **Nota TLS:** el terminador TLS de l'endpoint rebutja el ClientHello de
-> mbedtls (peer close_notify). Per això hi ha un relé opcional
-> (`tools/relay.py`, HTTP pla en LAN → HTTPS) i el dispositiu accepta
-> endpoints `http://`. Amb el relé en marxa a `192.168.1.155:9091`, poseu
-> `http://192.168.1.155:9091/` com a URL base.
+> **Nota TLS:** el dispositiu es connecta directament per HTTPS (sense relé
+> ni PC). El terminador de l'endpoint només accepta TLS 1.2 i envia la
+> cadena completa (~4,7 KB), així que el firmware força TLS 1.2, usa un
+> buffer de registre de 8192 bytes i alloca mbedtls a PSRAM
+> (`CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC`). La cadena de confiança
+> (`main/server_ca.pem`) inclou full + ZeroSSL + Sectigo R46 + arrel
+> pública USERTrust.
 
 ## Compilar i flashejar
 
