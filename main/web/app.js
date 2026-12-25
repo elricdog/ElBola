@@ -27,12 +27,19 @@ function card(label, value) {
 }
 
 async function refreshDashboard() {
+  const fmt = (b) => b >= 1024 * 1024 ? `${(b / 1048576).toFixed(1)} MB` : `${Math.round(b / 1024)} KB`;
   try {
     const d = await api('/api/device/info');
+    const disk = d.disk_total ? `${fmt(d.disk_free)} lliures / ${fmt(d.disk_total)} (${d.disk_name === 'sd' ? 'SD' : 'webdata'})` : '—';
     $('#deviceCards').innerHTML =
-      card('IP', d.wifi_ip) + card('WiFi', d.wifi_connected ? `Connectat (${d.wifi_rssi} dBm)` : 'Hotspot') +
-      card('Heap lliure', `${Math.round(d.free_heap / 1024)} KB`) +
-      card('PSRAM', `${Math.round(d.psram_bytes / 1024 / 1024)} MB`) +
+      card('IP', d.wifi_ip) +
+      card('MAC', d.mac) +
+      card('WiFi', d.wifi_connected ? `Connectat a ${d.wifi_ssid || '—'} (${d.wifi_rssi} dBm)` : 'Hotspot') +
+      card('Sessions', d.sessions ?? '—') +
+      card('Disc', disk) +
+      card('RAM interna', `${fmt(d.ram_total - d.ram_free)} ocupats / ${fmt(d.ram_total)}`) +
+      card('PSRAM', `${fmt(d.psram_bytes - d.psram_free)} ocupats / ${fmt(d.psram_bytes)}`) +
+      card('Heap lliure', fmt(d.free_heap)) +
       card('Uptime', `${d.uptime_s}s`) + card('Firmware', d.firmware);
     $('#sideStatus').textContent = `En línia · ${d.wifi_ip} · ${d.mac}`;
   } catch (e) {
