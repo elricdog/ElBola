@@ -55,7 +55,17 @@ async function loadConfig() {
     $('#cfgSttModel').value = c.stt_model || '';
     $('#cfgSttLang').value = c.stt_language || 'ca';
     $('#cfgTtsVoice').value = c.tts_voice || '';
+    botName = c.bot_name || 'ElBola';
+    $('#cfgBotName').value = c.bot_name || '';
+    $('#cfgSysCtx').value = c.system_context || '';
+    applyBotName();
   } catch (e) { $('#configMsg').textContent = 'No s\'ha pogut carregar la configuració.'; }
+}
+
+let botName = 'ElBola';
+function applyBotName() {
+  const btn = $('#btnVoiceListen');
+  if (btn) btn.textContent = `🎤 Parlar amb ${botName} (micròfon del dispositiu)`;
 }
 
 $('#btnSaveConfig').addEventListener('click', async () => {
@@ -65,10 +75,14 @@ $('#btnSaveConfig').addEventListener('click', async () => {
     stt_model: $('#cfgSttModel').value,
     stt_language: $('#cfgSttLang').value,
     tts_voice: $('#cfgTtsVoice').value,
+    bot_name: $('#cfgBotName').value.trim() || 'ElBola',
+    system_context: $('#cfgSysCtx').value,
   };
   if ($('#cfgApiKey').value) body.api_key = $('#cfgApiKey').value;
   try {
     await api('/api/config', { method: 'POST', body: JSON.stringify(body) });
+    botName = body.bot_name || 'ElBola';
+    applyBotName();
     $('#configMsg').textContent = 'Configuració desada.';
     $('#cfgApiKey').value = '';
   } catch (e) { $('#configMsg').textContent = 'Error en desar: ' + e.message; }
@@ -135,7 +149,7 @@ let lastAssistantText = '';
 function renderMessage(role, content, source) {
   const div = document.createElement('div');
   div.className = 'msg ' + role;
-  div.innerHTML = `<div class="who">${role === 'user' ? 'Tu' : 'ElBola'}${source ? ' · ' + source : ''}</div>`;
+  div.innerHTML = `<div class="who">${role === 'user' ? 'Tu' : botName}${source ? ' · ' + source : ''}</div>`;
   div.appendChild(document.createTextNode(content));
   $('#chatMessages').appendChild(div);
   $('#chatMessages').scrollTop = $('#chatMessages').scrollHeight;
@@ -547,3 +561,4 @@ $('#btnDoOta').addEventListener('click', async () => {
 });
 
 refreshDashboard();
+loadConfig(); /* carrega bot_name/system_context des de l'inici */

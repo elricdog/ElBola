@@ -14,11 +14,29 @@
 
 static const char *TAG = "conversation";
 
-static const char *SYSTEM_PROMPT =
-    "Ets l'ElBola, un assistent de veu i de xat que viu dins un dispositiu ESP32-S3. "
-    "Respon SEMPRE en català, de forma clara i concisa. Si et demanen una acció sobre "
-    "el dispositiu (estat), usa les eines disponibles. "
-    "No inventis dades del dispositiu: consulta-les amb les eines.";
+/* Builds the system prompt with the configured assistant name and any
+ * user-provided context/instructions appended at the end. */
+static char *build_system_prompt(void) {
+    elbola_config_t cfg;
+    config_store_get(&cfg);
+    const char *name = cfg.bot_name[0] ? cfg.bot_name : "ElBola";
+    static const char *BASE =
+        "Ets %s, un assistent de veu i de xat que viu dins un dispositiu ESP32-S3. "
+        "Respon SEMPRE en català, de forma clara i concisa. Si et demanen una acció sobre "
+        "el dispositiu (estat), usa les eines disponibles. "
+        "No inventis dades del dispositiu: consulta-les amb les eines.";
+    /* Exact size: base prompt + context (the base alone is ~270 chars). */
+    int need = snprintf(NULL, 0, BASE, name);
+    size_t n = (size_t)need + strlen(cfg.system_context) + 64;
+    char *p = malloc(n);
+    if (!p) return NULL;
+    snprintf(p, n, BASE, name);
+    if (cfg.system_context[0]) {
+        size_t used = strlen(p);
+        snprintf(p + used, n - used, "\n\nInstruccions addicionals de l'usuari:\n%s", cfg.system_context);
+    }
+    return p;
+}
 
 static cJSON *build_tools(void) {
     cJSON *tools = cJSON_CreateArray();
@@ -242,9 +260,11 @@ esp_err_t conversation_send(const char *session_id, const char *message, const c
     if (session_store_get_alloc(my_id, &session) != ESP_OK) { ESP_LOGE(TAG, "get_alloc fallit"); return ESP_FAIL; }
     ESP_LOGI(TAG, "Sessio carregada: %d missatges", session->message_count);
     cJSON *messages = cJSON_CreateArray();
+    char *sys_prompt = build_system_prompt();
     cJSON *sys = cJSON_CreateObject();
     cJSON_AddStringToObject(sys, "role", "system");
-    cJSON_AddStringToObject(sys, "content", SYSTEM_PROMPT);
+    cJSON_AddStringToObject(sys, "content", sys_prompt ? sys_prompt : "");
+    free(sys_prompt);
     cJSON_AddItemToArray(messages, sys);
     int start = session->message_count > 20 ? session->message_count - 20 : 0;
     for (int i = start; i < session->message_count; i++) {

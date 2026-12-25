@@ -43,6 +43,9 @@ button:disabled { opacity: .5; cursor: not-allowed; }
 label { display: block; margin: 10px 0; font-size: 14px; color: var(--muted); }
 label input { display: block; width: 100%; margin-top: 5px; padding: 9px 11px; border-radius: 8px;
               border: 1px solid var(--border); background: #0d1117; color: var(--text); font-size: 15px; }
+label textarea { display: block; width: 100%; margin-top: 5px; padding: 9px 11px; border-radius: 8px;
+                 border: 1px solid var(--border); background: #0d1117; color: var(--text); font-size: 14px;
+                 font-family: inherit; resize: vertical; }
 label select { display: block; width: 100%; margin-top: 5px; padding: 9px 11px; border-radius: 8px;
                border: 1px solid var(--border); background: #0d1117; color: var(--text); font-size: 15px;
                cursor: pointer; }

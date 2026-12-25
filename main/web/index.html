@@ -133,6 +133,13 @@
         <ul id="wifiSavedList"></ul>
       </div>
       <div class="panel">
+        <h2>Assistent</h2>
+        <label>Nom de l'assistent <input id="cfgBotName" type="text" autocomplete="off"></label>
+        <label>Contexte (instruccions per a la LLM)
+          <textarea id="cfgSysCtx" rows="4" placeholder="Ex.: respon de forma breu, usa un to informal, no donis consells mèdics…"></textarea>
+        </label>
+      </div>
+      <div class="panel">
         <h2>Endpoint OpenAI-compatible</h2>
         <label>URL base <input id="cfgEndpoint" type="url"></label>
         <label>Clau API <input id="cfgApiKey" type="password" autocomplete="off" placeholder="(buit = sense canvi)"></label>

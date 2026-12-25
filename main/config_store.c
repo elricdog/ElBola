@@ -20,6 +20,7 @@ static void config_defaults(elbola_config_t *cfg) {
     snprintf(cfg->stt_model, sizeof(cfg->stt_model), "%s", ELBOLA_DEFAULT_STT_MODEL);
     snprintf(cfg->stt_language, sizeof(cfg->stt_language), "%s", ELBOLA_DEFAULT_STT_LANGUAGE);
     snprintf(cfg->tts_voice, sizeof(cfg->tts_voice), "%s", ELBOLA_DEFAULT_TTS_VOICE);
+    snprintf(cfg->bot_name, sizeof(cfg->bot_name), "ElBola");
 }
 
 static esp_err_t nvs_get_str_safe(nvs_handle_t h, const char *key, char *out, size_t len) {
@@ -71,6 +72,8 @@ esp_err_t config_store_get(elbola_config_t *cfg) {
     nvs_get_str_safe(h, "stt_model", cfg->stt_model, sizeof(cfg->stt_model));
     nvs_get_str_safe(h, "stt_language", cfg->stt_language, sizeof(cfg->stt_language));
     nvs_get_str_safe(h, "tts_voice", cfg->tts_voice, sizeof(cfg->tts_voice));
+    nvs_get_str_safe(h, "bot_name", cfg->bot_name, sizeof(cfg->bot_name));
+    nvs_get_str_safe(h, "sys_context", cfg->system_context, sizeof(cfg->system_context));
     nvs_close(h);
     /* Fall back to defaults for fields left empty by older firmware. */
     if (!cfg->endpoint_url[0]) snprintf(cfg->endpoint_url, sizeof(cfg->endpoint_url), "%s", ELBOLA_DEFAULT_ENDPOINT);
@@ -78,6 +81,7 @@ esp_err_t config_store_get(elbola_config_t *cfg) {
     if (!cfg->stt_model[0]) snprintf(cfg->stt_model, sizeof(cfg->stt_model), "%s", ELBOLA_DEFAULT_STT_MODEL);
     if (!cfg->stt_language[0]) snprintf(cfg->stt_language, sizeof(cfg->stt_language), "%s", ELBOLA_DEFAULT_STT_LANGUAGE);
     if (!cfg->tts_voice[0]) snprintf(cfg->tts_voice, sizeof(cfg->tts_voice), "%s", ELBOLA_DEFAULT_TTS_VOICE);
+    if (!cfg->bot_name[0]) snprintf(cfg->bot_name, sizeof(cfg->bot_name), "ElBola");
     s_cache = *cfg;
     s_cache_valid = true;
     return ESP_OK;
@@ -108,6 +112,8 @@ esp_err_t config_store_set(const elbola_config_t *cfg) {
     nvs_set_str(h, "stt_model", cfg->stt_model);
     nvs_set_str(h, "stt_language", cfg->stt_language);
     nvs_set_str(h, "tts_voice", cfg->tts_voice);
+    nvs_set_str(h, "bot_name", cfg->bot_name);
+    nvs_set_str(h, "sys_context", cfg->system_context);
     err = nvs_commit(h);
     nvs_close(h);
     if (err == ESP_OK) {

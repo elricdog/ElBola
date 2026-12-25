@@ -27,6 +27,8 @@ typedef struct {
     char stt_model[32];
     char stt_language[8];
     char tts_voice[48];
+    char bot_name[32];        /* assistant name used in prompts and UI */
+    char system_context[512]; /* extra instructions for the LLM */
 } elbola_config_t;
 
 esp_err_t config_store_init(void);
