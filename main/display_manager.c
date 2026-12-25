@@ -42,7 +42,8 @@ static lv_obj_t *s_date_label = NULL;
 static lv_obj_t *s_text_label = NULL;
 static lv_obj_t *s_eye_l = NULL;
 static lv_obj_t *s_eye_r = NULL;
-static lv_obj_t *s_mouth = NULL;
+static lv_obj_t *s_eye_blocks[2][5][5]; /* [eye][row][col] pixel blocks */
+static lv_obj_t *s_mouth_blocks[7];
 static lv_obj_t *s_wifi_bars[4];
 static lv_obj_t *s_batt_fill = NULL;
 static lv_obj_t *s_batt_text = NULL;
@@ -61,25 +62,50 @@ static char s_text_buf[512] = "";
 static adc_oneshot_unit_handle_t s_adc = NULL;
 static bool s_turn_running = false;
 
-static void apply_face(void) {
-    if (!s_eye_l || !s_mouth) return;
-    lv_color_t eye_col = lv_color_hex(0x66D9FF);
-    int mouth_start = 20, mouth_end = 160;
-    int eye_y = 80;
-    switch (s_state) {
-        case FACE_IDLE:      eye_col = lv_color_hex(0x66D9FF); mouth_start = 20;  mouth_end = 160; break;
-        case FACE_LISTENING: eye_col = lv_color_hex(0x51FF8A); mouth_start = 70;  mouth_end = 110; break;
-        case FACE_THINKING:  eye_col = lv_color_hex(0xFFD166); mouth_start = 80;  mouth_end = 100; eye_y = 76; break;
-        case FACE_SPEAKING:  eye_col = lv_color_hex(0xFF9F43); mouth_start = 20;  mouth_end = 160; break;
-        case FACE_HAPPY:     eye_col = lv_color_hex(0x51FF8A); mouth_start = 10;  mouth_end = 170; break;
-        case FACE_SAD:       eye_col = lv_color_hex(0x6AB0FF); mouth_start = 200; mouth_end = 340; break;
-        case FACE_SURPRISED: eye_col = lv_color_hex(0xFFFFFF); mouth_start = 60;  mouth_end = 120; break;
+/* Pixel-robot face: eyes are 5x5 block rings with a dark pupil,
+ * mouth is 7 bottom-aligned blocks. */
+static void set_mouth_pattern(const int heights[7], lv_color_t col) {
+    for (int i = 0; i < 7; i++) {
+        if (!s_mouth_blocks[i]) continue;
+        if (heights[i] <= 0) {
+            lv_obj_add_flag(s_mouth_blocks[i], LV_OBJ_FLAG_HIDDEN);
+        } else {
+            lv_obj_clear_flag(s_mouth_blocks[i], LV_OBJ_FLAG_HIDDEN);
+            lv_obj_set_size(s_mouth_blocks[i], 12, heights[i]);
+            lv_obj_set_y(s_mouth_blocks[i], 28 - heights[i]);
+            lv_obj_set_style_bg_color(s_mouth_blocks[i], col, LV_PART_MAIN);
+        }
     }
-    lv_obj_set_style_bg_color(s_eye_l, eye_col, LV_PART_MAIN);
-    lv_obj_set_style_bg_color(s_eye_r, eye_col, LV_PART_MAIN);
-    lv_obj_set_style_arc_color(s_mouth, eye_col, LV_PART_INDICATOR);
-    lv_arc_set_start_angle(s_mouth, mouth_start);
-    lv_arc_set_end_angle(s_mouth, mouth_end);
+}
+
+static void apply_face(void) {
+    if (!s_eye_l) return;
+    lv_color_t col = lv_color_hex(0x66D9FF);
+    int eye_y = 80;
+    static const int flat[7] = { 8, 8, 8, 8, 8, 8, 8 };
+    static const int smile[7] = { 5, 7, 9, 12, 9, 7, 5 };
+    static const int dots[7] = { 0, 8, 0, 8, 0, 8, 0 };
+    static const int happy[7] = { 5, 8, 13, 15, 13, 8, 5 };
+    static const int frown[7] = { 13, 10, 8, 5, 8, 10, 13 };
+    static const int oh[7] = { 3, 5, 13, 18, 13, 5, 3 };
+    switch (s_state) {
+        case FACE_IDLE:      col = lv_color_hex(0x66D9FF); set_mouth_pattern(flat, col); break;
+        case FACE_LISTENING: col = lv_color_hex(0x51FF8A); set_mouth_pattern(smile, col); break;
+        case FACE_THINKING:  col = lv_color_hex(0xFFD166); set_mouth_pattern(dots, col); eye_y = 76; break;
+        case FACE_SPEAKING:  col = lv_color_hex(0xFF9F43); break; /* animated in timer */
+        case FACE_HAPPY:     col = lv_color_hex(0x51FF8A); set_mouth_pattern(happy, col); break;
+        case FACE_SAD:       col = lv_color_hex(0x6AB0FF); set_mouth_pattern(frown, col); break;
+        case FACE_SURPRISED: col = lv_color_hex(0xFFFFFF); set_mouth_pattern(oh, col); break;
+    }
+    /* Eye ring blocks take the state colour; pupil stays dark. */
+    for (int e = 0; e < 2; e++)
+        for (int r = 0; r < 5; r++)
+            for (int c = 0; c < 5; c++) {
+                if (!s_eye_blocks[e][r][c]) continue;
+                bool pupil = (r > 0 && r < 4 && c > 0 && c < 4);
+                lv_obj_set_style_bg_color(s_eye_blocks[e][r][c],
+                    pupil ? lv_color_hex(0x0B1026) : col, LV_PART_MAIN);
+            }
     lv_obj_set_y(s_eye_l, eye_y);
     lv_obj_set_y(s_eye_r, eye_y);
 }
@@ -91,19 +117,22 @@ static void anim_timer_cb(lv_timer_t *timer) {
     static int speak_phase = 0;
     static int listen_phase = 0;
     if (!s_eye_l) return;
-    /* Blink every ~3 s (21 ticks of 140 ms), closed for 1 tick. */
+    /* Blink every ~3 s (21 ticks of 140 ms): only the middle row shows. */
     blink_count++;
-    if (blink_count >= 21) {
-        blink_count = 0;
-        lv_obj_set_height(s_eye_l, 6);
-        lv_obj_set_height(s_eye_r, 6);
-    } else if (blink_count == 1) {
-        lv_obj_set_height(s_eye_l, 34);
-        lv_obj_set_height(s_eye_r, 34);
-    }
+    bool closed = (blink_count >= 21);
+    if (blink_count >= 21) blink_count = 0;
+    for (int e = 0; e < 2; e++)
+        for (int r = 0; r < 5; r++)
+            for (int c = 0; c < 5; c++) {
+                if (!s_eye_blocks[e][r][c]) continue;
+                if (closed && r != 2) lv_obj_add_flag(s_eye_blocks[e][r][c], LV_OBJ_FLAG_HIDDEN);
+                else lv_obj_clear_flag(s_eye_blocks[e][r][c], LV_OBJ_FLAG_HIDDEN);
+            }
     if (s_state == FACE_SPEAKING) {
         speak_phase = !speak_phase;
-        lv_arc_set_end_angle(s_mouth, speak_phase ? 175 : 135);
+        static const int eq_a[7] = { 8, 18, 26, 18, 8, 18, 26 };
+        static const int eq_b[7] = { 18, 8, 18, 26, 18, 8, 18 };
+        set_mouth_pattern(speak_phase ? eq_a : eq_b, lv_color_hex(0xFF9F43));
     }
     if (s_state == FACE_LISTENING) {
         listen_phase = !listen_phase;
@@ -396,33 +425,51 @@ esp_err_t display_manager_init(void) {
     lv_obj_align(s_batt_text, LV_ALIGN_BOTTOM_MID, 0, -3);
     lv_label_set_text(s_batt_text, "--%");
 
-    /* Face: two eyes + mouth arc, centred on (120, 120). */
-    s_eye_l = lv_obj_create(scr);
-    lv_obj_set_size(s_eye_l, 30, 34);
-    lv_obj_set_pos(s_eye_l, 72, 80);
-    lv_obj_set_style_bg_color(s_eye_l, lv_color_hex(0x66D9FF), LV_PART_MAIN);
-    lv_obj_set_style_bg_opa(s_eye_l, LV_OPA_COVER, LV_PART_MAIN);
-    lv_obj_set_style_border_width(s_eye_l, 0, LV_PART_MAIN);
-    lv_obj_set_style_radius(s_eye_l, LV_RADIUS_CIRCLE, LV_PART_MAIN);
-    lv_obj_clear_flag(s_eye_l, LV_OBJ_FLAG_SCROLLABLE);
+    /* Pixel-robot face: 5x5 block eyes + 7-block mouth, centred. */
+    lv_obj_t *eye_parents[2] = { NULL, NULL };
+    int eye_x[2] = { 72, 138 };
+    for (int e = 0; e < 2; e++) {
+        eye_parents[e] = lv_obj_create(scr);
+        lv_obj_set_size(eye_parents[e], 34, 34);
+        lv_obj_set_pos(eye_parents[e], eye_x[e], 80);
+        lv_obj_set_style_bg_opa(eye_parents[e], LV_OPA_TRANSP, LV_PART_MAIN);
+        lv_obj_set_style_border_width(eye_parents[e], 0, LV_PART_MAIN);
+        lv_obj_set_style_pad_all(eye_parents[e], 0, LV_PART_MAIN);
+        lv_obj_clear_flag(eye_parents[e], LV_OBJ_FLAG_SCROLLABLE);
+        for (int r = 0; r < 5; r++)
+            for (int c = 0; c < 5; c++) {
+                s_eye_blocks[e][r][c] = lv_obj_create(eye_parents[e]);
+                lv_obj_set_size(s_eye_blocks[e][r][c], 6, 6);
+                lv_obj_set_pos(s_eye_blocks[e][r][c], c * 7, r * 7);
+                bool pupil = (r > 0 && r < 4 && c > 0 && c < 4);
+                lv_obj_set_style_bg_color(s_eye_blocks[e][r][c],
+                    pupil ? lv_color_hex(0x0B1026) : lv_color_hex(0x66D9FF), LV_PART_MAIN);
+                lv_obj_set_style_bg_opa(s_eye_blocks[e][r][c], LV_OPA_COVER, LV_PART_MAIN);
+                lv_obj_set_style_border_width(s_eye_blocks[e][r][c], 0, LV_PART_MAIN);
+                lv_obj_set_style_radius(s_eye_blocks[e][r][c], 1, LV_PART_MAIN);
+                lv_obj_clear_flag(s_eye_blocks[e][r][c], LV_OBJ_FLAG_SCROLLABLE);
+            }
+    }
+    s_eye_l = eye_parents[0];
+    s_eye_r = eye_parents[1];
 
-    s_eye_r = lv_obj_create(scr);
-    lv_obj_set_size(s_eye_r, 30, 34);
-    lv_obj_set_pos(s_eye_r, 138, 80);
-    lv_obj_set_style_bg_color(s_eye_r, lv_color_hex(0x66D9FF), LV_PART_MAIN);
-    lv_obj_set_style_bg_opa(s_eye_r, LV_OPA_COVER, LV_PART_MAIN);
-    lv_obj_set_style_border_width(s_eye_r, 0, LV_PART_MAIN);
-    lv_obj_set_style_radius(s_eye_r, LV_RADIUS_CIRCLE, LV_PART_MAIN);
-    lv_obj_clear_flag(s_eye_r, LV_OBJ_FLAG_SCROLLABLE);
-
-    s_mouth = lv_arc_create(scr);
-    lv_obj_set_size(s_mouth, 96, 48);
-    lv_obj_set_pos(s_mouth, 72, 128);
-    lv_arc_set_range(s_mouth, 0, 360);
-    lv_obj_set_style_arc_width(s_mouth, 6, LV_PART_INDICATOR);
-    lv_obj_set_style_arc_color(s_mouth, lv_color_hex(0x66D9FF), LV_PART_INDICATOR);
-    lv_obj_set_style_arc_opa(s_mouth, 0, LV_PART_MAIN);
-    lv_obj_clear_flag(s_mouth, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_t *mouth_box = lv_obj_create(scr);
+    lv_obj_set_size(mouth_box, 102, 28);
+    lv_obj_set_pos(mouth_box, 69, 138);
+    lv_obj_set_style_bg_opa(mouth_box, LV_OPA_TRANSP, LV_PART_MAIN);
+    lv_obj_set_style_border_width(mouth_box, 0, LV_PART_MAIN);
+    lv_obj_set_style_pad_all(mouth_box, 0, LV_PART_MAIN);
+    lv_obj_clear_flag(mouth_box, LV_OBJ_FLAG_SCROLLABLE);
+    for (int i = 0; i < 7; i++) {
+        s_mouth_blocks[i] = lv_obj_create(mouth_box);
+        lv_obj_set_size(s_mouth_blocks[i], 12, 8);
+        lv_obj_set_pos(s_mouth_blocks[i], i * 15, 20);
+        lv_obj_set_style_bg_color(s_mouth_blocks[i], lv_color_hex(0x66D9FF), LV_PART_MAIN);
+        lv_obj_set_style_bg_opa(s_mouth_blocks[i], LV_OPA_COVER, LV_PART_MAIN);
+        lv_obj_set_style_border_width(s_mouth_blocks[i], 0, LV_PART_MAIN);
+        lv_obj_set_style_radius(s_mouth_blocks[i], 2, LV_PART_MAIN);
+        lv_obj_clear_flag(s_mouth_blocks[i], LV_OBJ_FLAG_SCROLLABLE);
+    }
 
     s_text_label = lv_label_create(scr);
     lv_obj_set_width(s_text_label, 120);
