@@ -274,10 +274,18 @@ static int16_t aec_cancel(int16_t mic, int16_t ref) {
     return (int16_t)e;
 }
 
+void audio_manager_request_stop(void) { s_stop = true; }
+
+esp_err_t audio_manager_record_until_silence(uint8_t **wav_out, size_t *wav_len, uint32_t max_ms) {
+    /* Same VAD loop as record_wav; the second tap sets s_stop. */
+    return audio_manager_record_wav(wav_out, wav_len, max_ms);
+}
+
 esp_err_t audio_manager_record_wav(uint8_t **wav_out, size_t *wav_len, uint32_t duration_ms) {
     if (!s_ready) return ESP_ERR_INVALID_STATE;
     if (duration_ms < 1000) duration_ms = 1000;
     if (duration_ms > 30000) duration_ms = 30000;
+    s_stop = false;
     size_t max_frames = (size_t)duration_ms * AUDIO_INPUT_SAMPLE_RATE / 1000;
     int16_t *pcm = heap_caps_malloc(max_frames * sizeof(int16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!pcm) return ESP_ERR_NO_MEM;
@@ -292,7 +300,8 @@ esp_err_t audio_manager_record_wav(uint8_t **wav_out, size_t *wav_len, uint32_t 
     size_t got = 0;
     bool speech_seen = false;
     int silence_chunks = 0;
-    while (got + chunk <= max_frames) {
+    int max_rms = 0, max_left = 0, max_right = 0;
+    while (got + chunk <= max_frames && !s_stop) {
         size_t bytes_read = 0;
         esp_err_t rr = i2s_channel_read(s_rx, raw, chunk * 2 * sizeof(int16_t),
                                         &bytes_read, pdMS_TO_TICKS(200));
@@ -300,14 +309,21 @@ esp_err_t audio_manager_record_wav(uint8_t **wav_out, size_t *wav_len, uint32_t 
             if (got == 0) ESP_LOGI(TAG, "record: first read err=%s bytes=%u", esp_err_to_name(rr), (unsigned)bytes_read);
             break;
         }
-        for (size_t i = 0; i < chunk; i++)
-            pcm[got + i] = aec_cancel(raw[i * 2], raw[i * 2 + 1]); /* mic, DAC ref */
+        for (size_t i = 0; i < chunk; i++) {
+            int16_t l = raw[i * 2], r = raw[i * 2 + 1];
+            if (abs(l) > max_left) max_left = abs(l);
+            if (abs(r) > max_right) max_right = abs(r);
+            pcm[got + i] = aec_cancel(l, r); /* mic, DAC ref */
+        }
         int lvl = rms_of(pcm + got, chunk);
+        if (lvl > max_rms) max_rms = lvl;
         s_mic_level = lvl;
         got += chunk;
         if (lvl > 600) { speech_seen = true; silence_chunks = 0; }
         else if (speech_seen && ++silence_chunks >= 40) break; /* 800 ms de silenci */
     }
+    ESP_LOGI(TAG, "record: max_rms=%d max_left=%d max_right=%d aec_power=%.1f",
+             max_rms, max_left, max_right, (double)s_aec_power);
     audio_i2s_disable();
     free(raw);
     if (got == 0) { free(pcm); return ESP_FAIL; }

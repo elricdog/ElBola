@@ -48,7 +48,7 @@ static void touch_poll_task(void *arg) {
                 }
             }
         }
-        vTaskDelay(pdMS_TO_TICKS(50));
+        vTaskDelay(pdMS_TO_TICKS(25));
     }
 }
 

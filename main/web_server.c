@@ -392,7 +392,7 @@ static esp_err_t handle_voice_listen(httpd_req_t *req) {
         cJSON_Delete(root);
     }
     voice_turn_result_t res;
-    esp_err_t err = voice_turn_run(session_id, duration_ms, &res);
+    esp_err_t err = voice_turn_run(session_id, duration_ms, false, &res);
     if (err != ESP_OK) {
         if (res.reply) free(res.reply);
         return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Torn de veu fallit");

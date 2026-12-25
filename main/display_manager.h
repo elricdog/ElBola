@@ -15,4 +15,6 @@ typedef enum {
 esp_err_t display_manager_init(void);
 void display_manager_set_face(face_state_t state);
 void display_manager_set_text(const char *text); /* teleprompter (STT/TTS) */
+void display_manager_set_recording(bool recording); /* wave indicator */
+void display_manager_show_toast(const char *text); /* STT result, 4 s */
 void display_manager_tick(void); /* call periodically: clock/date + widgets */

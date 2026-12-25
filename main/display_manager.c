@@ -17,6 +17,7 @@
 #include "wifi_manager.h"
 #include "touch_manager.h"
 #include "voice_turn.h"
+#include "audio_manager.h"
 
 static const char *TAG = "display";
 
@@ -41,9 +42,14 @@ static lv_obj_t *s_eye_l = NULL;
 static lv_obj_t *s_eye_r = NULL;
 static lv_obj_t *s_mouth = NULL;
 static lv_obj_t *s_wifi_bars[4];
-static lv_obj_t *s_wifi_text = NULL;
 static lv_obj_t *s_batt_fill = NULL;
 static lv_obj_t *s_batt_text = NULL;
+static lv_obj_t *s_wave_box = NULL;
+static lv_obj_t *s_wave_bars[5];
+static lv_obj_t *s_toast_box = NULL;
+static lv_obj_t *s_toast_label = NULL;
+static lv_timer_t *s_toast_timer = NULL;
+static volatile bool s_recording = false;
 static lv_obj_t *s_wd_mode = NULL;
 static lv_obj_t *s_wd_state = NULL;
 static lv_obj_t *s_wd_ssid = NULL;
@@ -105,6 +111,16 @@ static void anim_timer_cb(lv_timer_t *timer) {
         lv_obj_set_x(s_eye_l, 72);
         lv_obj_set_x(s_eye_r, 138);
     }
+    /* Recording wave: bar heights follow the live mic level. */
+    if (s_recording && s_wave_box) {
+        int lvl = audio_manager_mic_level();
+        for (int i = 0; i < 5; i++) {
+            int h = 4 + (lvl * (i % 2 ? 28 : 20)) / 100;
+            if (h > 28) h = 28;
+            lv_obj_set_size(s_wave_bars[i], 8, h);
+            lv_obj_set_y(s_wave_bars[i], 28 - h);
+        }
+    }
 }
 
 /* --- Widgets (called with the LVGL lock held) --- */
@@ -120,12 +136,6 @@ static void update_wifi_widget(int rssi, bool connected) {
         if (!s_wifi_bars[i]) continue;
         lv_obj_set_style_bg_color(s_wifi_bars[i],
             i < bars ? lv_color_hex(0x51FF8A) : lv_color_hex(0x2A3550), LV_PART_MAIN);
-    }
-    if (s_wifi_text) {
-        char buf[16];
-        if (connected) snprintf(buf, sizeof(buf), "%d dBm", rssi);
-        else snprintf(buf, sizeof(buf), "—");
-        lv_label_set_text(s_wifi_text, buf);
     }
 }
 
@@ -180,8 +190,9 @@ static void refresh_wifi_screen(void) {
 
 static void voice_turn_task(void *arg) {
     (void)arg;
+    ESP_LOGI(TAG, "voice_touch: tasca iniciada");
     voice_turn_result_t res;
-    esp_err_t err = voice_turn_run("veu", 4000, &res);
+    esp_err_t err = voice_turn_run("veu", 15000, true, &res);
     if (res.reply) free(res.reply);
     if (err != ESP_OK) ESP_LOGW(TAG, "Torn de veu per tàctil fallit: %s", esp_err_to_name(err));
     s_turn_running = false;
@@ -191,6 +202,11 @@ static void voice_turn_task(void *arg) {
 static void on_tap(int x, int y, void *ctx) {
     (void)ctx;
     if (!s_inited) return;
+    if (s_recording) { /* second tap: stop capture, run STT now */
+        ESP_LOGI(TAG, "Toc: atura la gravació");
+        audio_manager_request_stop();
+        return;
+    }
     if (!lvgl_port_lock(0)) return;
     if (s_wifi_scr && lv_screen_active() == s_wifi_scr) {
         if (x >= BACK_BTN_X && x < BACK_BTN_X + BACK_BTN_W &&
@@ -201,6 +217,7 @@ static void on_tap(int x, int y, void *ctx) {
     }
     if (x >= WIFI_WIDGET_X && x < WIFI_WIDGET_X + WIFI_WIDGET_W &&
         y >= WIFI_WIDGET_Y && y < WIFI_WIDGET_Y + WIFI_WIDGET_H) {
+        ESP_LOGI(TAG, "Toc: obre pantalla WiFi");
         refresh_wifi_screen();
         lv_screen_load(s_wifi_scr);
         lvgl_port_unlock();
@@ -209,7 +226,11 @@ static void on_tap(int x, int y, void *ctx) {
     lvgl_port_unlock();
     if (!s_turn_running) {
         s_turn_running = true;
-        xTaskCreate(voice_turn_task, "voice_touch", 8192, NULL, 4, NULL);
+        ESP_LOGI(TAG, "Toc: inicia torn de veu");
+        if (xTaskCreate(voice_turn_task, "voice_touch", 8192, NULL, 4, NULL) != pdPASS) {
+            ESP_LOGE(TAG, "No s'ha pogut crear la tasca de veu");
+            s_turn_running = false;
+        }
     }
 }
 
@@ -329,18 +350,13 @@ esp_err_t display_manager_init(void) {
     for (int i = 0; i < 4; i++) {
         s_wifi_bars[i] = lv_obj_create(wifi_box);
         lv_obj_set_size(s_wifi_bars[i], 6, bar_h[i]);
-        lv_obj_set_pos(s_wifi_bars[i], 4 + i * 10, 30 - bar_h[i]);
+        lv_obj_set_pos(s_wifi_bars[i], 9 + i * 10, 38 - bar_h[i]);
         lv_obj_set_style_bg_color(s_wifi_bars[i], lv_color_hex(0x2A3550), LV_PART_MAIN);
         lv_obj_set_style_bg_opa(s_wifi_bars[i], LV_OPA_COVER, LV_PART_MAIN);
         lv_obj_set_style_border_width(s_wifi_bars[i], 0, LV_PART_MAIN);
         lv_obj_set_style_radius(s_wifi_bars[i], 2, LV_PART_MAIN);
         lv_obj_clear_flag(s_wifi_bars[i], LV_OBJ_FLAG_SCROLLABLE);
     }
-    s_wifi_text = lv_label_create(wifi_box);
-    lv_obj_set_style_text_font(s_wifi_text, &lv_font_montserrat_14, LV_PART_MAIN);
-    lv_obj_set_style_text_color(s_wifi_text, lv_color_hex(0xDDDDDD), LV_PART_MAIN);
-    lv_obj_align(s_wifi_text, LV_ALIGN_BOTTOM_MID, 0, -3);
-    lv_label_set_text(s_wifi_text, "—");
 
     /* Battery widget (right): fill bar + percentage, coloured by level. */
     lv_obj_t *batt_box = lv_obj_create(scr);
@@ -412,6 +428,46 @@ esp_err_t display_manager_init(void) {
     lv_obj_align(s_text_label, LV_ALIGN_BOTTOM_MID, 0, -12);
     lv_label_set_text(s_text_label, "ElBola llest");
 
+    /* Recording wave: 5 bars centred above the teleprompter, hidden
+     * unless a voice turn is recording. */
+    s_wave_box = lv_obj_create(scr);
+    lv_obj_set_size(s_wave_box, 90, 30);
+    lv_obj_set_pos(s_wave_box, 75, 182);
+    lv_obj_set_style_bg_opa(s_wave_box, LV_OPA_TRANSP, LV_PART_MAIN);
+    lv_obj_set_style_border_width(s_wave_box, 0, LV_PART_MAIN);
+    lv_obj_set_style_pad_all(s_wave_box, 0, LV_PART_MAIN);
+    lv_obj_clear_flag(s_wave_box, LV_OBJ_FLAG_SCROLLABLE);
+    for (int i = 0; i < 5; i++) {
+        s_wave_bars[i] = lv_obj_create(s_wave_box);
+        lv_obj_set_size(s_wave_bars[i], 8, 6);
+        lv_obj_set_pos(s_wave_bars[i], 6 + i * 18, 24);
+        lv_obj_set_style_bg_color(s_wave_bars[i], lv_color_hex(0x51FF8A), LV_PART_MAIN);
+        lv_obj_set_style_bg_opa(s_wave_bars[i], LV_OPA_COVER, LV_PART_MAIN);
+        lv_obj_set_style_border_width(s_wave_bars[i], 0, LV_PART_MAIN);
+        lv_obj_set_style_radius(s_wave_bars[i], 3, LV_PART_MAIN);
+        lv_obj_clear_flag(s_wave_bars[i], LV_OBJ_FLAG_SCROLLABLE);
+    }
+    lv_obj_add_flag(s_wave_box, LV_OBJ_FLAG_HIDDEN);
+
+    /* Toast: STT result, shown briefly above the face. */
+    s_toast_box = lv_obj_create(scr);
+    lv_obj_set_size(s_toast_box, 190, 34);
+    lv_obj_set_pos(s_toast_box, 25, 56);
+    lv_obj_set_style_bg_color(s_toast_box, lv_color_hex(0x141B3A), LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(s_toast_box, LV_OPA_COVER, LV_PART_MAIN);
+    lv_obj_set_style_border_width(s_toast_box, 1, LV_PART_MAIN);
+    lv_obj_set_style_border_color(s_toast_box, lv_color_hex(0x51FF8A), LV_PART_MAIN);
+    lv_obj_set_style_radius(s_toast_box, 8, LV_PART_MAIN);
+    lv_obj_clear_flag(s_toast_box, LV_OBJ_FLAG_SCROLLABLE);
+    s_toast_label = lv_label_create(s_toast_box);
+    lv_obj_set_width(s_toast_label, 170);
+    lv_obj_set_style_text_font(s_toast_label, &lv_font_montserrat_14, LV_PART_MAIN);
+    lv_obj_set_style_text_color(s_toast_label, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
+    lv_obj_set_style_text_align(s_toast_label, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
+    lv_obj_align(s_toast_label, LV_ALIGN_CENTER, 0, 0);
+    lv_label_set_text(s_toast_label, "");
+    lv_obj_add_flag(s_toast_box, LV_OBJ_FLAG_HIDDEN);
+
     /* WiFi detail screen. */
     s_wifi_scr = lv_obj_create(NULL);
     lv_obj_set_style_bg_color(s_wifi_scr, lv_color_hex(0x0B1026), LV_PART_MAIN);
@@ -469,6 +525,31 @@ void display_manager_set_text(const char *text) {
     s_text_buf[sizeof(s_text_buf) - 1] = '\0';
     if (!lvgl_port_lock(0)) return;
     if (s_text_label) lv_label_set_text(s_text_label, s_text_buf);
+    lvgl_port_unlock();
+}
+
+void display_manager_set_recording(bool recording) {
+    s_recording = recording;
+    if (!s_inited || !s_wave_box) return;
+    if (!lvgl_port_lock(0)) return;
+    if (recording) lv_obj_clear_flag(s_wave_box, LV_OBJ_FLAG_HIDDEN);
+    else lv_obj_add_flag(s_wave_box, LV_OBJ_FLAG_HIDDEN);
+    lvgl_port_unlock();
+}
+
+static void toast_hide_cb(lv_timer_t *timer) {
+    (void)timer;
+    if (s_toast_box) lv_obj_add_flag(s_toast_box, LV_OBJ_FLAG_HIDDEN);
+    s_toast_timer = NULL;
+}
+
+void display_manager_show_toast(const char *text) {
+    if (!s_inited || !text || !*text || !s_toast_box) return;
+    if (!lvgl_port_lock(0)) return;
+    if (s_toast_timer) { lv_timer_delete(s_toast_timer); s_toast_timer = NULL; }
+    lv_label_set_text(s_toast_label, text);
+    lv_obj_clear_flag(s_toast_box, LV_OBJ_FLAG_HIDDEN);
+    s_toast_timer = lv_timer_create(toast_hide_cb, 4000, NULL);
     lvgl_port_unlock();
 }
 

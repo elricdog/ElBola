@@ -1,4 +1,5 @@
 #pragma once
+#include <stdbool.h>
 #include <stddef.h>
 #include "esp_err.h"
 
@@ -11,5 +12,7 @@ typedef struct {
     char session_id[24];
 } voice_turn_result_t;
 
-esp_err_t voice_turn_run(const char *session_id, uint32_t duration_ms,
+/* duration_ms: fixed window (vad_mode=false) or max wait (vad_mode=true:
+ * stops on 800 ms of silence after speech, or on a second tap). */
+esp_err_t voice_turn_run(const char *session_id, uint32_t duration_ms, bool vad_mode,
                          voice_turn_result_t *out);

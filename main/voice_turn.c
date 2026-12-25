@@ -28,17 +28,21 @@ static void collect_token(const char *token, void *ctx_) {
     }
 }
 
-esp_err_t voice_turn_run(const char *session_id, uint32_t duration_ms,
+esp_err_t voice_turn_run(const char *session_id, uint32_t duration_ms, bool vad_mode,
                          voice_turn_result_t *out) {
     if (!out) return ESP_ERR_INVALID_ARG;
     memset(out, 0, sizeof(*out));
     if (!audio_manager_is_ready()) return ESP_ERR_INVALID_STATE;
 
+    ESP_LOGI(TAG, "gravant (%s, fins %u ms)...", vad_mode ? "VAD" : "fix", (unsigned)duration_ms);
     display_manager_set_face(FACE_LISTENING);
-    ESP_LOGI(TAG, "gravant %u ms...", (unsigned)duration_ms);
+    display_manager_set_recording(true);
     uint8_t *wav = NULL;
     size_t wav_len = 0;
-    esp_err_t err = audio_manager_record_wav(&wav, &wav_len, duration_ms);
+    esp_err_t err = vad_mode
+        ? audio_manager_record_until_silence(&wav, &wav_len, duration_ms)
+        : audio_manager_record_wav(&wav, &wav_len, duration_ms);
+    display_manager_set_recording(false);
     if (err != ESP_OK) return err;
     ESP_LOGI(TAG, "gravat %u bytes, transcrivint...", (unsigned)wav_len);
     err = llm_transcribe(wav, wav_len, "mic.wav", "ca", out->transcript, sizeof(out->transcript));
@@ -48,6 +52,7 @@ esp_err_t voice_turn_run(const char *session_id, uint32_t duration_ms,
         return ESP_FAIL;
     }
     sd_log("veu: '%s'", out->transcript);
+    display_manager_show_toast(out->transcript);
     display_manager_set_text(out->transcript);
 
     collect_t collect = { .reply = heap_caps_malloc(4096, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT),

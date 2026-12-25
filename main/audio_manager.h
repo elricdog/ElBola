@@ -22,4 +22,12 @@ esp_err_t audio_manager_play_wav(const uint8_t *wav, size_t len);
  * (24 kHz mono 16-bit); caller frees. */
 esp_err_t audio_manager_record_wav(uint8_t **wav_out, size_t *wav_len, uint32_t duration_ms);
 
+/* Like record_wav but waits for speech first and stops on 800 ms of
+ * silence after speech, on audio_manager_request_stop() (second tap),
+ * or at max_ms. */
+esp_err_t audio_manager_record_until_silence(uint8_t **wav_out, size_t *wav_len, uint32_t max_ms);
+
+/* Stops an in-progress recording (and playback). */
+void audio_manager_request_stop(void);
+
 void audio_manager_stop_playback(void);
