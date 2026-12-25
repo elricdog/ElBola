@@ -86,12 +86,14 @@ static void anim_timer_cb(lv_timer_t *timer) {
 
 esp_err_t display_manager_init(void) {
     if (s_inited) return ESP_OK;
-    /* Backlight: active low on this board (upstream DISPLAY_BACKLIGHT_OUTPUT_INVERT). */
+    /* Backlight: plain digital output, level HIGH (diagnostic: LEDC
+     * PWM version left the screen dark). */
     gpio_config_t bl_cfg = { .pin_bit_mask = 1ULL << DISPLAY_BACKLIGHT_PIN,
                              .mode = GPIO_MODE_OUTPUT, .pull_up_en = GPIO_PULLUP_DISABLE,
                              .pull_down_en = GPIO_PULLDOWN_DISABLE, .intr_type = GPIO_INTR_DISABLE };
     ESP_ERROR_CHECK(gpio_config(&bl_cfg));
     gpio_set_level(DISPLAY_BACKLIGHT_PIN, 0);
+    ESP_LOGI(TAG, "Backlight digital LOW (GPIO%d)", DISPLAY_BACKLIGHT_PIN);
 
     spi_bus_config_t buscfg = GC9A01_PANEL_BUS_SPI_CONFIG(DISPLAY_SPI_SCLK_PIN, DISPLAY_SPI_MOSI_PIN,
                                                            DISPLAY_WIDTH * DISPLAY_HEIGHT * 2);
@@ -113,13 +115,25 @@ esp_err_t display_manager_init(void) {
     };
     err = esp_lcd_new_panel_gc9a01(io_handle, &panel_config, &panel_handle);
     if (err != ESP_OK) { ESP_LOGE(TAG, "panel_gc9a01: %s", esp_err_to_name(err)); return err; }
+    ESP_ERROR_CHECK(esp_lcd_panel_reset(panel_handle));
     ESP_ERROR_CHECK(esp_lcd_panel_init(panel_handle));
+    ESP_ERROR_CHECK(esp_lcd_panel_invert_color(panel_handle, true));
     ESP_ERROR_CHECK(esp_lcd_panel_mirror(panel_handle, true, false));
     ESP_ERROR_CHECK(esp_lcd_panel_swap_xy(panel_handle, false));
     ESP_ERROR_CHECK(esp_lcd_panel_disp_on_off(panel_handle, true));
+    /* Module-specific gamma / contrast (upstream Spotpear BOX values). */
+    static const uint8_t gamma62[] = { 0x18, 0x0D, 0x71, 0xED, 0x70, 0x70, 0x18, 0x0F, 0x71, 0xEF, 0x70, 0x70 };
+    static const uint8_t gamma63[] = { 0x18, 0x11, 0x71, 0xF1, 0x70, 0x70, 0x18, 0x13, 0x71, 0xF3, 0x70, 0x70 };
+    static const uint8_t madctl36[] = { 0x48 };
+    static const uint8_t contrast[] = { 0x1F };
+    esp_lcd_panel_io_tx_param(io_handle, 0x62, gamma62, sizeof(gamma62));
+    esp_lcd_panel_io_tx_param(io_handle, 0x63, gamma63, sizeof(gamma63));
+    esp_lcd_panel_io_tx_param(io_handle, 0x36, madctl36, sizeof(madctl36));
+    esp_lcd_panel_io_tx_param(io_handle, 0xC3, contrast, sizeof(contrast));
+    esp_lcd_panel_io_tx_param(io_handle, 0xC4, contrast, sizeof(contrast));
 
     lvgl_port_cfg_t port_cfg = ESP_LVGL_PORT_INIT_CONFIG();
-    port_cfg.task_stack = 4096; /* internal RAM is scarce */
+    port_cfg.task_stack = 8192;
     err = lvgl_port_init(&port_cfg);
     if (err != ESP_OK) { ESP_LOGE(TAG, "lvgl_port_init: %s", esp_err_to_name(err)); return err; }
 
@@ -135,9 +149,6 @@ esp_err_t display_manager_init(void) {
         .monochrome = false,
         .rotation = { .swap_xy = false, .mirror_x = true, .mirror_y = false },
         .color_format = LV_COLOR_FORMAT_RGB565,
-        /* Internal DMA draw buffers (PSRAM pointers are not dma_capable
-         * on ESP32-S3; the SPI driver would copy every flush and hang
-         * when the heap is fragmented). Small strips fit after WiFi. */
         .flags = { .buff_dma = 1, .buff_spiram = 0, .sw_rotate = 0, .swap_bytes = 1, .full_refresh = 0, .direct_mode = 0 },
     };
     if (!lvgl_port_add_disp(&disp_cfg)) { ESP_LOGE(TAG, "lvgl_port_add_disp fallit"); return ESP_FAIL; }
@@ -291,6 +302,9 @@ void display_manager_tick(void) {
             if (pct < 0) pct = 0;
             if (pct > 100) pct = 100;
             bool charging = gpio_get_level(BATTERY_CHARGING_PIN) == 1;
+            static int tick_count = 0;
+            if (++tick_count % 5 == 0)
+                ESP_LOGI(TAG, "bateria raw=%d v=%.2f pct=%d charging=%d", raw, (double)vbat, pct, (int)charging);
             display_manager_set_battery(pct, charging);
         }
     }

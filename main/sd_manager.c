@@ -22,11 +22,11 @@ static sdmmc_card_t *s_card = NULL;
  * failure) until the card answers. */
 /* Only GPIOs valid on ESP32-S3 QFN56 (22-25 are not bonded out). */
 /* Only pins that fail fast (no card) and never hang the driver:
- * 27-36 overlap PSRAM/flash strapping and hang sdmmc_host_init_slot. */
+ * 27-36 overlap PSRAM/flash strapping and hang sdmmc_host_init_slot.
+ * 38 is the display RST pin and 41 the battery-charging pin: probing
+ * them reset the panel (black screen) / broke battery detection. */
 static const struct { int clk, cmd, d0; } s_candidates[] = {
     { 17, 21, 18 }, /* DualEye guide */
-    { 38, 39, 40 },
-    { 39, 40, 41 },
     { 18, 21, 17 },
     { 21, 17, 18 },
 };
