@@ -12,6 +12,8 @@ idf_component_register(
         "ota_manager.c"
         "display_manager.c"
         "audio_manager.c"
+        "voice_turn.c"
+        "touch_manager.c"
         "sd_manager.c"
         "web_server.c"
     EMBED_TXTFILES

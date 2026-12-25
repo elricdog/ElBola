@@ -22,6 +22,8 @@
 #include "audio_manager.h"
 #include "display_manager.h"
 #include "sd_manager.h"
+#include "voice_turn.h"
+#include "touch_manager.h"
 
 static const char *TAG = "web_server";
 
@@ -372,23 +374,6 @@ static esp_err_t handle_voice_speak(httpd_req_t *req) {
     return send_json(req, "{\"ok\":true,\"played\":true}");
 }
 
-typedef struct {
-    char *reply; /* heap-allocated: httpd stack is only 12 KB */
-    size_t len;
-    size_t cap;
-} voice_collect_t;
-
-static void voice_collect_token(const char *token, void *ctx_) {
-    voice_collect_t *c = (voice_collect_t *)ctx_;
-    if (!token || !c->reply) return;
-    size_t n = strlen(token);
-    if (c->len + n < c->cap) {
-        memcpy(c->reply + c->len, token, n);
-        c->len += n;
-        c->reply[c->len] = '\0';
-    }
-}
-
 static esp_err_t handle_voice_listen(httpd_req_t *req) {
     if (!audio_manager_is_ready())
         return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Àudio no disponible");
@@ -406,54 +391,19 @@ static esp_err_t handle_voice_listen(httpd_req_t *req) {
         if (cJSON_IsNumber(dur) && dur->valuedouble > 0) duration_ms = (uint32_t)dur->valuedouble;
         cJSON_Delete(root);
     }
-    /* 1) Record from the mic. */
-    display_manager_set_face(FACE_LISTENING);
-    ESP_LOGI(TAG, "voice/listen: gravant %u ms...", (unsigned)duration_ms);
-    uint8_t *wav = NULL;
-    size_t wav_len = 0;
-    if (audio_manager_record_wav(&wav, &wav_len, duration_ms) != ESP_OK)
-        return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Gravació fallida");
-    ESP_LOGI(TAG, "voice/listen: gravat %u bytes, transcrivint...", (unsigned)wav_len);
-    /* 2) Transcribe (Catalan). */
-    char transcript[2048] = {0};
-    esp_err_t err = llm_transcribe(wav, wav_len, "mic.wav", "ca", transcript, sizeof(transcript));
-    ESP_LOGI(TAG, "voice/listen: STT err=%s text='%s'", esp_err_to_name(err), transcript);
-    free(wav);
-    if (err != ESP_OK || !*transcript) {
-        sd_log("veu: STT fallit (err=%s)", esp_err_to_name(err));
-        return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "STT fallit");
+    voice_turn_result_t res;
+    esp_err_t err = voice_turn_run(session_id, duration_ms, &res);
+    if (err != ESP_OK) {
+        if (res.reply) free(res.reply);
+        return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Torn de veu fallit");
     }
-    sd_log("veu: '%s'", transcript);
-    display_manager_set_text(transcript);
-    /* 3) Same conversation engine (and session) as the web chat. */
-    voice_collect_t collect = { .reply = heap_caps_malloc(4096, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT), .len = 0, .cap = 4096 };
-    if (!collect.reply) return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Sense memòria");
-    collect.reply[0] = '\0';
-    conversation_cb_t cb = { .on_token = voice_collect_token, .on_done = NULL, .on_error = NULL };
-    char out_id[24] = {0};
-    err = conversation_send(session_id, transcript, "veu", &cb, &collect, out_id, sizeof(out_id));
-    if (err != ESP_OK || !*collect.reply) {
-        free(collect.reply);
-        return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Xat fallit");
-    }
-    /* 4) Speak the reply through the speaker. */
-    ESP_LOGI(TAG, "voice/listen: resposta='%s', sintetitzant TTS...", collect.reply);
-    uint8_t *reply_wav = NULL;
-    size_t reply_len = 0;
-    if (llm_tts(collect.reply, NULL, &reply_wav, &reply_len) == ESP_OK) {
-        display_manager_set_face(FACE_SPEAKING);
-        audio_manager_play_wav(reply_wav, reply_len);
-        free(reply_wav);
-        display_manager_set_face(FACE_IDLE);
-    }
-    sd_log("veu resposta (%s): '%s'", out_id, collect.reply);
     cJSON *resp = cJSON_CreateObject();
-    cJSON_AddStringToObject(resp, "transcript", transcript);
-    cJSON_AddStringToObject(resp, "reply", collect.reply);
-    cJSON_AddStringToObject(resp, "session_id", out_id);
+    cJSON_AddStringToObject(resp, "transcript", res.transcript);
+    cJSON_AddStringToObject(resp, "reply", res.reply);
+    cJSON_AddStringToObject(resp, "session_id", res.session_id);
     char *json = cJSON_PrintUnformatted(resp);
     cJSON_Delete(resp);
-    free(collect.reply);
+    free(res.reply);
     esp_err_t send_err = send_json(req, json);
     free(json);
     return send_err;
@@ -472,6 +422,13 @@ static void url_decode(char *s) {
         *dst++ = (*src == '+') ? ' ' : *src;
     }
     *dst = '\0';
+}
+
+static esp_err_t handle_touch_status(httpd_req_t *req) {
+    char buf[96];
+    snprintf(buf, sizeof(buf), "{\"ready\":%s,\"taps\":%lu}",
+             touch_manager_is_ready() ? "true" : "false", (unsigned long)touch_manager_tap_count());
+    return send_json(req, buf);
 }
 
 static esp_err_t handle_sd_status(httpd_req_t *req) {
@@ -762,6 +719,7 @@ esp_err_t web_server_start(void) {
         { .uri = "/api/ota/status", .method = HTTP_GET, .handler = handle_ota_status },
         { .uri = "/api/ota/update", .method = HTTP_POST, .handler = handle_ota_update },
         { .uri = "/api/sd/status", .method = HTTP_GET, .handler = handle_sd_status },
+        { .uri = "/api/touch/status", .method = HTTP_GET, .handler = handle_touch_status },
         { .uri = "/api/audio/status", .method = HTTP_GET, .handler = handle_audio_status },
         { .uri = "/api/voice/speak", .method = HTTP_POST, .handler = handle_voice_speak },
         { .uri = "/api/voice/listen", .method = HTTP_POST, .handler = handle_voice_listen },

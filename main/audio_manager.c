@@ -123,14 +123,16 @@ esp_err_t audio_manager_init(void) {
     s_dev = esp_codec_dev_new(&dev_cfg);
     if (!s_dev) { ESP_LOGE(TAG, "esp_codec_dev_new fallit"); return ESP_FAIL; }
 
-    esp_codec_dev_sample_info_t fs = { .bits_per_sample = 16, .channel = 1, .channel_mask = 0,
+    /* Stereo capture: left = mic, right = DAC reference (no_dac_ref=false
+     * by default). The reference feeds the adaptive echo canceller. */
+    esp_codec_dev_sample_info_t fs = { .bits_per_sample = 16, .channel = 2, .channel_mask = 0,
                                        .sample_rate = AUDIO_INPUT_SAMPLE_RATE, .mclk_multiple = 0 };
     if (esp_codec_dev_open(s_dev, &fs) != ESP_CODEC_DEV_OK) { ESP_LOGE(TAG, "esp_codec_dev_open fallit"); return ESP_FAIL; }
     esp_codec_dev_set_in_gain(s_dev, 30.0f);
     esp_codec_dev_set_out_vol(s_dev, 80);
     audio_i2s_disable(); /* keep DMA idle until first play/record */
     s_ready = true;
-    ESP_LOGI(TAG, "ES8311 llest (I2S 24 kHz mono, full-duplex)");
+    ESP_LOGI(TAG, "ES8311 llest (I2S 24 kHz estèreo mic+ref, full-duplex)");
     return ESP_OK;
 }
 
@@ -205,19 +207,27 @@ esp_err_t audio_manager_play_wav(const uint8_t *wav, size_t len) {
     size_t samples = 0;
     int16_t *pcm = wav_to_mono24k(wav, len, &samples);
     if (!pcm) { ESP_LOGW(TAG, "WAV no vàlid o sense memòria"); return ESP_ERR_INVALID_ARG; }
+    /* Codec is opened stereo: duplicate mono into both channels. */
+    int16_t *stereo = heap_caps_malloc(samples * 2 * sizeof(int16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!stereo) { free(pcm); return ESP_ERR_NO_MEM; }
+    for (size_t i = 0; i < samples; i++) stereo[i * 2] = stereo[i * 2 + 1] = pcm[i];
+    free(pcm);
+    pcm = stereo;
     s_stop = false;
     s_speaking = true;
     audio_i2s_enable();
     gpio_set_level(AUDIO_CODEC_PA_PIN, 1);
-    const size_t chunk = 480; /* 20 ms */
-    int16_t mic_buf[240];
+    const size_t chunk = 480; /* 20 ms mono samples */
+    int16_t mic_buf[480]; /* stereo frames */
     int loud_streak = 0;
     for (size_t off = 0; off < samples && !s_stop; off += chunk) {
         size_t n = samples - off < chunk ? samples - off : chunk;
-        if (esp_codec_dev_write(s_dev, pcm + off, (int)(n * sizeof(int16_t))) != ESP_CODEC_DEV_OK) break;
+        if (esp_codec_dev_write(s_dev, pcm + off * 2, (int)(n * 2 * sizeof(int16_t))) != ESP_CODEC_DEV_OK) break;
         /* Barge-in: sample the mic while speaking; sustained loud energy stops us. */
         if (esp_codec_dev_read(s_dev, mic_buf, sizeof(mic_buf)) == ESP_CODEC_DEV_OK) {
-            int lvl = rms_of(mic_buf, 240);
+            int16_t left[240];
+            for (int i = 0; i < 240; i++) left[i] = mic_buf[i * 2];
+            int lvl = rms_of(left, 240);
             s_mic_level = lvl;
             if (lvl > 1500) {
                 if (++loud_streak >= 3) { ESP_LOGI(TAG, "Barge-in: aturada de reproducció"); s_stop = true; }
@@ -235,6 +245,34 @@ esp_err_t audio_manager_play_wav(const uint8_t *wav, size_t len) {
 
 static void put_u32le(uint8_t *p, uint32_t v) { p[0] = v; p[1] = v >> 8; p[2] = v >> 16; p[3] = v >> 24; }
 static void put_u16le(uint8_t *p, uint16_t v) { p[0] = v; p[1] = v >> 8; }
+
+/* Adaptive echo canceller: NLMS FIR (256 taps ~10.7 ms at 24 kHz) fed
+ * with the DAC reference (right channel). Weights persist across calls
+ * so convergence survives between turns. When the reference is silent
+ * the canceller is transparent (output = mic). */
+#define AEC_TAPS 256
+static float s_aec_w[AEC_TAPS];
+static float s_aec_ref[AEC_TAPS]; /* ring buffer, newest at index 0 */
+static float s_aec_power = 0.0f;  /* sum of ref^2 over the window */
+
+static int16_t aec_cancel(int16_t mic, int16_t ref) {
+    /* Shift reference history. */
+    memmove(&s_aec_ref[1], &s_aec_ref[0], (AEC_TAPS - 1) * sizeof(float));
+    float old = s_aec_ref[AEC_TAPS - 1];
+    s_aec_ref[0] = (float)ref;
+    s_aec_power += (float)ref * (float)ref - old * old;
+    if (s_aec_power < 0.0f) s_aec_power = 0.0f;
+    float y = 0.0f;
+    for (int k = 0; k < AEC_TAPS; k++) y += s_aec_w[k] * s_aec_ref[k];
+    float e = (float)mic - y;
+    if (s_aec_power > 100.0f) { /* adapt only when reference is present */
+        float mu = 0.2f / (s_aec_power + 10.0f);
+        for (int k = 0; k < AEC_TAPS; k++) s_aec_w[k] += mu * e * s_aec_ref[k];
+    }
+    if (e > 32767.0f) e = 32767.0f;
+    if (e < -32768.0f) e = -32768.0f;
+    return (int16_t)e;
+}
 
 esp_err_t audio_manager_record_wav(uint8_t **wav_out, size_t *wav_len, uint32_t duration_ms) {
     if (!s_ready) return ESP_ERR_INVALID_STATE;
@@ -262,7 +300,8 @@ esp_err_t audio_manager_record_wav(uint8_t **wav_out, size_t *wav_len, uint32_t 
             if (got == 0) ESP_LOGI(TAG, "record: first read err=%s bytes=%u", esp_err_to_name(rr), (unsigned)bytes_read);
             break;
         }
-        for (size_t i = 0; i < chunk; i++) pcm[got + i] = raw[i * 2];
+        for (size_t i = 0; i < chunk; i++)
+            pcm[got + i] = aec_cancel(raw[i * 2], raw[i * 2 + 1]); /* mic, DAC ref */
         int lvl = rms_of(pcm + got, chunk);
         s_mic_level = lvl;
         got += chunk;

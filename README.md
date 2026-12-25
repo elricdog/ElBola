@@ -10,8 +10,9 @@ endpoint OpenAI-compatible i sistema MCP amb plugins.
 |---|---|
 | 1 — Config / web | ✅ Hotspot + STA + mDNS, config NVS, endpoint per defecte |
 | 2a — Xat + LLM + tools + TTS | ✅ Streaming SSE, sessions persistents, function-calling, TTS WAV |
-| 2b — Àudio full-duplex | ✅ ES8311 + I2S 24 kHz, `voice/speak` i `voice/listen` (gravació → STT → xat → TTS), guarda d'eco per energia + barge-in. AEC complet (AFE) pendent |
+| 2b — Àudio full-duplex | ✅ ES8311 + I2S 24 kHz estèreo (mic + referència DAC), AEC adaptatiu NLMS de 256 taps, `voice/speak` i `voice/listen` (gravació → STT → xat → TTS), guarda d'eco per energia + barge-in |
 | 3 — Pantalla | ✅ GC9A01 240×240 + LVGL: cara reactiva, rellotge (SNTP), bateria, WiFi, teleprompter |
+| Tàctil | ✅ CST816D (I2C1): toc curt = torn de veu (sessió «veu»). Chip_id 0x00 en repòs; taps pendents de prova física |
 | 4 — Gestor de fitxers | ✅ CRUD, editor, vista prèvia, pujada, tools LLM |
 | 5 — Servidor MCP | ✅ `POST /mcp` (initialize, tools/list, tools/call) |
 | 6 — Plugins iframe | ✅ Descoberta per manifest, pestanyes iframe, pont postMessage |
@@ -53,6 +54,7 @@ es connecta en mode STA i respon també a `http://elbola.local/`.
 - `POST /mcp` (JSON-RPC), `GET /api/plugins`, `GET /plugins/<id>/<fitxer>`
 - `GET /api/ota/status`, `POST /api/ota/update`
 - `GET /api/sd/status` (TF card; quan està muntada, fitxers i plugins van a `/sdcard`)
+- `GET /api/touch/status` (tàctil CST816D: ready + taps)
 
 ## Notes de hardware
 
