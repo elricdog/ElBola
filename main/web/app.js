@@ -151,8 +151,22 @@ async function loadSessions() {
     sessions.forEach(s => {
       const li = document.createElement('li');
       if (s.id === currentSessionId) li.className = 'active';
-      li.innerHTML = `${s.title}<small>${s.message_count} missatges · ${new Date(s.updated * 1000).toLocaleString('ca-ES')}</small>`;
-      li.addEventListener('click', () => openSession(s.id));
+      li.innerHTML = `<div class="sess-row"><span>${s.title}<small>${s.message_count} missatges · ${new Date(s.updated * 1000).toLocaleString('ca-ES')}</small></span>` +
+        `<span class="sess-actions"><button title="Renombrar" data-act="rename">✎</button><button title="Esborrar" data-act="del">🗑</button></span></div>`;
+      li.addEventListener('click', (ev) => {
+        const act = ev.target.closest('button')?.dataset.act;
+        if (act === 'rename') {
+          const t = prompt('Títol de la sessió:', s.title);
+          if (t !== null && t.trim()) api('/api/sessions/update', { method: 'POST', body: JSON.stringify({ id: s.id, title: t.trim() }) }).then(loadSessions).catch(e => alert('Error: ' + e.message));
+          return;
+        }
+        if (act === 'del') {
+          if (!confirm(`Esborrar la sessió «${s.title}»?`)) return;
+          api('/api/sessions/' + s.id, { method: 'DELETE' }).then(() => { if (currentSessionId === s.id) currentSessionId = null; loadSessions(); }).catch(e => alert('Error: ' + e.message));
+          return;
+        }
+        openSession(s.id);
+      });
       ul.appendChild(li);
     });
   } catch (e) { /* sense resposta */ }

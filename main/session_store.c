@@ -215,6 +215,20 @@ esp_err_t session_store_delete(const char *id) {
     return err;
 }
 
+esp_err_t session_store_set_title(const char *id, const char *title) {
+    if (!id || !title || !*title) return ESP_ERR_INVALID_ARG;
+    chat_session_t *sessions = NULL;
+    int count = load_sessions(&sessions);
+    if (count < 0) return ESP_FAIL;
+    int idx = find_index(sessions, count, id);
+    if (idx < 0) { free(sessions); return ESP_ERR_NOT_FOUND; }
+    strncpy(sessions[idx].title, title, sizeof(sessions[idx].title) - 1);
+    sessions[idx].title[sizeof(sessions[idx].title) - 1] = '\0';
+    esp_err_t err = save_sessions(sessions, count);
+    free(sessions);
+    return err;
+}
+
 esp_err_t session_store_list_json(char *buf, size_t len) {
     chat_session_t *sessions = NULL;
     int count = load_sessions(&sessions);

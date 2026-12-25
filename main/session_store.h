@@ -31,4 +31,6 @@ esp_err_t session_store_create_id_pref(const char *preferred, char *out_id, size
 esp_err_t session_store_get_alloc(const char *id, chat_session_t **out);
 esp_err_t session_store_append(const char *id, const char *role, const char *content, const char *source);
 esp_err_t session_store_delete(const char *id);
+/* Renames a session. */
+esp_err_t session_store_set_title(const char *id, const char *title);
 esp_err_t session_store_list_json(char *buf, size_t len);
