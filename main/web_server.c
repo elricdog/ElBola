@@ -111,6 +111,7 @@ static esp_err_t handle_config_post(httpd_req_t *req) {
     cJSON *item;
     #define GET_STR(field, key) do { item = cJSON_GetObjectItem(root, key); if (cJSON_IsString(item) && item->valuestring) strncpy(cfg.field, item->valuestring, sizeof(cfg.field) - 1); } while (0)
     #define GET_BOOL(field, key) do { item = cJSON_GetObjectItem(root, key); if (cJSON_IsBool(item)) cfg.field = cJSON_IsTrue(item); } while (0)
+    bool wifi_changed = cJSON_IsString(cJSON_GetObjectItem(root, "wifi_ssid"));
     GET_STR(wifi_ssid, "wifi_ssid");
     GET_STR(wifi_pass, "wifi_pass");
     GET_STR(endpoint_url, "endpoint_url");
@@ -123,7 +124,78 @@ static esp_err_t handle_config_post(httpd_req_t *req) {
     cJSON_Delete(root);
     esp_err_t err = config_store_set(&cfg);
     if (err != ESP_OK) return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "No s'ha pogut guardar");
-    if (cfg.wifi_ssid[0]) wifi_manager_connect_sta(cfg.wifi_ssid, cfg.wifi_pass);
+    if (wifi_changed && cfg.wifi_ssid[0]) wifi_manager_connect_sta(cfg.wifi_ssid, cfg.wifi_pass);
+    return send_json(req, "{\"ok\":true}");
+}
+
+static esp_err_t handle_wifi_scan(httpd_req_t *req) {
+    char *buf = malloc(8192);
+    if (!buf) return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Sense memòria");
+    esp_err_t err = wifi_manager_scan_json(buf, 8192);
+    esp_err_t send_err = send_json(req, buf);
+    free(buf);
+    return err == ESP_OK ? send_err : send_err;
+}
+
+static esp_err_t handle_wifi_networks_get(httpd_req_t *req) {
+    elbola_config_t cfg;
+    config_store_get(&cfg);
+    char buf[1024];
+    size_t pos = snprintf(buf, sizeof(buf), "[");
+    for (int i = 0; i < cfg.wifi_network_count && pos + 80 < sizeof(buf); i++) {
+        pos += snprintf(buf + pos, sizeof(buf) - pos, "%s{\"ssid\":\"%s\"}",
+                        i ? "," : "", cfg.wifi_networks[i].ssid);
+    }
+    snprintf(buf + pos, sizeof(buf) - pos, "]");
+    return send_json(req, buf);
+}
+
+static esp_err_t handle_wifi_networks_post(httpd_req_t *req) {
+    char body[512];
+    int len = httpd_req_recv(req, body, sizeof(body) - 1);
+    if (len <= 0) return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Cos buit");
+    body[len] = '\0';
+    cJSON *root = cJSON_Parse(body);
+    cJSON *ssid = root ? cJSON_GetObjectItem(root, "ssid") : NULL;
+    cJSON *pass = root ? cJSON_GetObjectItem(root, "pass") : NULL;
+    if (!cJSON_IsString(ssid) || !ssid->valuestring || !*ssid->valuestring) {
+        if (root) cJSON_Delete(root);
+        return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Falta ssid");
+    }
+    char ssid_copy[64];
+    char pass_copy[64] = "";
+    strncpy(ssid_copy, ssid->valuestring, sizeof(ssid_copy) - 1);
+    if (cJSON_IsString(pass) && pass->valuestring)
+        strncpy(pass_copy, pass->valuestring, sizeof(pass_copy) - 1);
+    cJSON_Delete(root);
+    esp_err_t err = config_store_add_wifi(ssid_copy, pass_copy);
+    if (err != ESP_OK) return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "No s'ha pogut guardar la xarxa");
+    /* Join immediately (works from hotspot too: switches to STA). */
+    wifi_manager_connect_auto();
+    return send_json(req, "{\"ok\":true}");
+}
+
+static esp_err_t handle_wifi_networks_delete(httpd_req_t *req) {
+    char body[256];
+    int len = httpd_req_recv(req, body, sizeof(body) - 1);
+    if (len <= 0) return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Cos buit");
+    body[len] = '\0';
+    cJSON *root = cJSON_Parse(body);
+    cJSON *ssid = root ? cJSON_GetObjectItem(root, "ssid") : NULL;
+    if (!cJSON_IsString(ssid) || !ssid->valuestring) {
+        if (root) cJSON_Delete(root);
+        return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Falta ssid");
+    }
+    char ssid_copy[64];
+    strncpy(ssid_copy, ssid->valuestring, sizeof(ssid_copy) - 1);
+    cJSON_Delete(root);
+    esp_err_t err = config_store_remove_wifi(ssid_copy);
+    if (err == ESP_ERR_NOT_FOUND) return httpd_resp_send_err(req, HTTPD_404_NOT_FOUND, "Xarxa no trobada");
+    if (err != ESP_OK) return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "No s'ha pogut esborrar");
+    elbola_config_t cfg;
+    config_store_get(&cfg);
+    if (cfg.wifi_network_count > 0) wifi_manager_connect_auto();
+    else wifi_manager_start_ap();
     return send_json(req, "{\"ok\":true}");
 }
 
@@ -785,6 +857,10 @@ esp_err_t web_server_start(void) {
         { .uri = "/api/device/info", .method = HTTP_GET, .handler = handle_device_info },
         { .uri = "/api/config", .method = HTTP_GET, .handler = handle_config_get },
         { .uri = "/api/config", .method = HTTP_POST, .handler = handle_config_post },
+        { .uri = "/api/wifi/scan", .method = HTTP_GET, .handler = handle_wifi_scan },
+        { .uri = "/api/wifi/networks", .method = HTTP_GET, .handler = handle_wifi_networks_get },
+        { .uri = "/api/wifi/networks", .method = HTTP_POST, .handler = handle_wifi_networks_post },
+        { .uri = "/api/wifi/networks/delete", .method = HTTP_POST, .handler = handle_wifi_networks_delete },
         { .uri = "/api/sessions", .method = HTTP_GET, .handler = handle_sessions_list },
         { .uri = "/api/sessions", .method = HTTP_POST, .handler = handle_sessions_create },
         { .uri = "/api/sessions/*", .method = HTTP_GET, .handler = handle_session_get },

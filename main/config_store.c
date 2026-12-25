@@ -50,6 +50,21 @@ esp_err_t config_store_get(elbola_config_t *cfg) {
     if (err != ESP_OK) return err;
     nvs_get_str_safe(h, "wifi_ssid", cfg->wifi_ssid, sizeof(cfg->wifi_ssid));
     nvs_get_str_safe(h, "wifi_pass", cfg->wifi_pass, sizeof(cfg->wifi_pass));
+    /* Multi-network slots wifi0..wifiN (ssid/pass pairs). */
+    for (int i = 0; i < ELBOLA_MAX_WIFI_NETWORKS; i++) {
+        char key[16];
+        snprintf(key, sizeof(key), "wifi%d_ssid", i);
+        nvs_get_str_safe(h, key, cfg->wifi_networks[i].ssid, sizeof(cfg->wifi_networks[i].ssid));
+        snprintf(key, sizeof(key), "wifi%d_pass", i);
+        nvs_get_str_safe(h, key, cfg->wifi_networks[i].pass, sizeof(cfg->wifi_networks[i].pass));
+        if (cfg->wifi_networks[i].ssid[0]) cfg->wifi_network_count++;
+    }
+    if (cfg->wifi_network_count == 0 && cfg->wifi_ssid[0]) {
+        /* Migrate the legacy single network. */
+        strncpy(cfg->wifi_networks[0].ssid, cfg->wifi_ssid, sizeof(cfg->wifi_networks[0].ssid) - 1);
+        strncpy(cfg->wifi_networks[0].pass, cfg->wifi_pass, sizeof(cfg->wifi_networks[0].pass) - 1);
+        cfg->wifi_network_count = 1;
+    }
     nvs_get_str_safe(h, "endpoint_url", cfg->endpoint_url, sizeof(cfg->endpoint_url));
     nvs_get_str_safe(h, "api_key", cfg->api_key, sizeof(cfg->api_key));
     nvs_get_str_safe(h, "llm_model", cfg->llm_model, sizeof(cfg->llm_model));
@@ -73,8 +88,20 @@ esp_err_t config_store_set(const elbola_config_t *cfg) {
     nvs_handle_t h;
     esp_err_t err = nvs_open(NS, NVS_READWRITE, &h);
     if (err != ESP_OK) return err;
+    /* Keep legacy fields in sync with the first saved network. */
+    if (cfg->wifi_network_count > 0 && cfg->wifi_networks[0].ssid[0]) {
+        strncpy(cfg->wifi_ssid, cfg->wifi_networks[0].ssid, sizeof(cfg->wifi_ssid) - 1);
+        strncpy(cfg->wifi_pass, cfg->wifi_networks[0].pass, sizeof(cfg->wifi_pass) - 1);
+    }
     nvs_set_str(h, "wifi_ssid", cfg->wifi_ssid);
     nvs_set_str(h, "wifi_pass", cfg->wifi_pass);
+    for (int i = 0; i < ELBOLA_MAX_WIFI_NETWORKS; i++) {
+        char key[16];
+        snprintf(key, sizeof(key), "wifi%d_ssid", i);
+        nvs_set_str(h, key, i < cfg->wifi_network_count ? cfg->wifi_networks[i].ssid : "");
+        snprintf(key, sizeof(key), "wifi%d_pass", i);
+        nvs_set_str(h, key, i < cfg->wifi_network_count ? cfg->wifi_networks[i].pass : "");
+    }
     nvs_set_str(h, "endpoint_url", cfg->endpoint_url);
     nvs_set_str(h, "api_key", cfg->api_key);
     nvs_set_str(h, "llm_model", cfg->llm_model);
@@ -100,6 +127,39 @@ esp_err_t config_store_set_str(const char *key, const char *value) {
     nvs_close(h);
     if (err == ESP_OK) s_cache_valid = false; /* reload on next get */
     return err;
+}
+
+esp_err_t config_store_add_wifi(const char *ssid, const char *pass) {
+    if (!ssid || !ssid[0]) return ESP_ERR_INVALID_ARG;
+    elbola_config_t cfg;
+    if (config_store_get(&cfg) != ESP_OK) return ESP_FAIL;
+    for (int i = 0; i < cfg.wifi_network_count; i++) {
+        if (strcmp(cfg.wifi_networks[i].ssid, ssid) == 0) {
+            strncpy(cfg.wifi_networks[i].pass, pass ? pass : "", sizeof(cfg.wifi_networks[i].pass) - 1);
+            return config_store_set(&cfg);
+        }
+    }
+    if (cfg.wifi_network_count >= ELBOLA_MAX_WIFI_NETWORKS) return ESP_ERR_NO_MEM;
+    int i = cfg.wifi_network_count++;
+    strncpy(cfg.wifi_networks[i].ssid, ssid, sizeof(cfg.wifi_networks[i].ssid) - 1);
+    strncpy(cfg.wifi_networks[i].pass, pass ? pass : "", sizeof(cfg.wifi_networks[i].pass) - 1);
+    return config_store_set(&cfg);
+}
+
+esp_err_t config_store_remove_wifi(const char *ssid) {
+    if (!ssid || !ssid[0]) return ESP_ERR_INVALID_ARG;
+    elbola_config_t cfg;
+    if (config_store_get(&cfg) != ESP_OK) return ESP_FAIL;
+    for (int i = 0; i < cfg.wifi_network_count; i++) {
+        if (strcmp(cfg.wifi_networks[i].ssid, ssid) == 0) {
+            for (int j = i; j + 1 < cfg.wifi_network_count; j++)
+                cfg.wifi_networks[j] = cfg.wifi_networks[j + 1];
+            cfg.wifi_network_count--;
+            memset(&cfg.wifi_networks[cfg.wifi_network_count], 0, sizeof(cfg.wifi_networks[0]));
+            return config_store_set(&cfg);
+        }
+    }
+    return ESP_ERR_NOT_FOUND;
 }
 
 esp_err_t config_store_get_str(const char *key, char *out, size_t out_len) {

@@ -20,6 +20,7 @@ static const char *TAG = "audio";
 static bool s_ready = false;
 static bool s_speaking = false;
 static volatile bool s_stop = false;
+static volatile bool s_cancel = false;
 static volatile int s_mic_level = 0;
 static bool s_aec_enabled = true;
 static volatile bool s_recording_active = false;
@@ -280,6 +281,8 @@ static int16_t aec_cancel(int16_t mic, int16_t ref) {
 
 void audio_manager_request_stop(void) { s_stop = true; }
 
+void audio_manager_request_cancel(void) { s_cancel = true; }
+
 void audio_manager_set_aec_enabled(bool enabled) { s_aec_enabled = enabled; }
 bool audio_manager_aec_enabled(void) { return s_aec_enabled; }
 
@@ -293,6 +296,7 @@ esp_err_t audio_manager_record_wav(uint8_t **wav_out, size_t *wav_len, uint32_t 
     if (duration_ms < 1000) duration_ms = 1000;
     if (duration_ms > 30000) duration_ms = 30000;
     s_stop = false;
+    s_cancel = false;
     s_recording_active = true;
     size_t max_frames = (size_t)duration_ms * AUDIO_INPUT_SAMPLE_RATE / 1000;
     int16_t *pcm = heap_caps_malloc(max_frames * sizeof(int16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
@@ -309,7 +313,7 @@ esp_err_t audio_manager_record_wav(uint8_t **wav_out, size_t *wav_len, uint32_t 
     bool speech_seen = false;
     int silence_chunks = 0;
     int max_rms = 0, max_left = 0, max_right = 0;
-    while (got + chunk <= max_frames && !s_stop) {
+    while (got + chunk <= max_frames && !s_stop && !s_cancel) {
         size_t bytes_read = 0;
         esp_err_t rr = i2s_channel_read(s_rx, raw, chunk * 2 * sizeof(int16_t),
                                         &bytes_read, pdMS_TO_TICKS(200));
@@ -335,6 +339,7 @@ esp_err_t audio_manager_record_wav(uint8_t **wav_out, size_t *wav_len, uint32_t 
     audio_i2s_disable();
     s_recording_active = false;
     free(raw);
+    if (s_cancel) { free(pcm); return ESP_ERR_INVALID_STATE; }
     if (got == 0) { free(pcm); return ESP_FAIL; }
     size_t total = 44 + got * 2;
     uint8_t *wav = heap_caps_malloc(total, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);

@@ -29,6 +29,9 @@ esp_err_t audio_manager_record_until_silence(uint8_t **wav_out, size_t *wav_len,
 /* Stops an in-progress recording (and playback). */
 void audio_manager_request_stop(void);
 
+/* Cancels an in-progress recording (record returns ESP_ERR_INVALID_STATE). */
+void audio_manager_request_cancel(void);
+
 /* Toggle the adaptive echo canceller (default on). Off for echo tests. */
 void audio_manager_set_aec_enabled(bool enabled);
 bool audio_manager_aec_enabled(void);

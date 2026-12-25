@@ -133,6 +133,9 @@ static esp_err_t post_json(const char *url, const char *body, http_event_handle_
     if (is_https(url)) {
         client_cfg.cert_pem = SERVER_CA_PEM;
         client_cfg.cert_len = SERVER_CA_LEN;
+        /* The serveria TLS terminator only accepts TLS 1.2 (TLS 1.3
+         * ClientHello is dropped). Force it or the handshake dies. */
+        client_cfg.tls_version = ESP_HTTP_CLIENT_TLS_VER_TLS_1_2;
     }
     ESP_LOGI(TAG, "heap lliure abans de POST: %u bytes", (unsigned)esp_get_free_heap_size());
     esp_http_client_handle_t client = esp_http_client_init(&client_cfg);
@@ -270,6 +273,7 @@ esp_err_t llm_transcribe(const uint8_t *audio, size_t audio_len, const char *fil
     if (is_https(url)) {
         client_cfg.cert_pem = SERVER_CA_PEM;
         client_cfg.cert_len = SERVER_CA_LEN;
+        client_cfg.tls_version = ESP_HTTP_CLIENT_TLS_VER_TLS_1_2; /* serveria only accepts TLS 1.2 */
     }
     esp_http_client_handle_t client = esp_http_client_init(&client_cfg);
     if (!client) return ESP_FAIL;
@@ -345,6 +349,7 @@ esp_err_t llm_health(bool *ok) {
     if (is_https(url)) {
         client_cfg.cert_pem = SERVER_CA_PEM;
         client_cfg.cert_len = SERVER_CA_LEN;
+        client_cfg.tls_version = ESP_HTTP_CLIENT_TLS_VER_TLS_1_2; /* serveria only accepts TLS 1.2 */
     }
     esp_http_client_handle_t client = esp_http_client_init(&client_cfg);
     if (!client) return ESP_FAIL;

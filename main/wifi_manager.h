@@ -10,6 +10,12 @@ typedef enum {
 
 esp_err_t wifi_manager_init(void);
 esp_err_t wifi_manager_connect_sta(const char *ssid, const char *pass);
+/* Scans for saved networks and connects to the strongest visible one,
+ * trying the rest in RSSI order. Falls back to the first saved network
+ * (background retry) or to AP mode when none is saved. */
+esp_err_t wifi_manager_connect_auto(void);
+/* Scans nearby APs and writes a JSON array [{ssid,rssi,auth,channel}]. */
+esp_err_t wifi_manager_scan_json(char *buf, size_t buf_len);
 void wifi_manager_start_ap(void);
 elbola_wifi_mode_t wifi_manager_get_mode(void);
 bool wifi_manager_is_connected(void);

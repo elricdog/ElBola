@@ -120,9 +120,17 @@
       <h1>Configuració</h1>
       <div class="panel">
         <h2>WiFi</h2>
-        <label>SSID <input id="cfgWifiSsid" type="text" autocomplete="off"></label>
-        <label>Contrasenya <input id="cfgWifiPass" type="password" autocomplete="off"></label>
-        <p class="muted">Després de desar, reinicia el dispositiu per aplicar el canvi de WiFi.</p>
+        <p class="muted">El dispositiu recorda fins a 4 xarxes i s'autoconnecta a la guardada més forta que trobi. Funciona des del hotspot i des de WiFi.</p>
+        <label>Xarxes properes
+          <select id="wifiSelect"><option value="">— Prem «Cerca WiFi» —</option></select>
+        </label>
+        <button id="btnWifiScan">Cerca WiFi</button>
+        <label>SSID <input id="wifiSsid" type="text" autocomplete="off" placeholder="o escriu-lo manualment"></label>
+        <label>Contrasenya <input id="wifiPass" type="password" autocomplete="off"></label>
+        <button id="btnWifiAdd" class="primary">Desa xarxa i connecta</button>
+        <p id="wifiMsg" class="muted"></p>
+        <h3>Xarxes guardades</h3>
+        <ul id="wifiSavedList"></ul>
       </div>
       <div class="panel">
         <h2>Endpoint OpenAI-compatible</h2>

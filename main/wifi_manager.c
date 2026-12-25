@@ -17,12 +17,14 @@ static bool s_connected = false;
 static char s_ap_ssid[32] = {0};
 static esp_netif_t *s_sta_netif = NULL;
 static esp_netif_t *s_ap_netif = NULL;
+static bool s_trying = false; /* sequential auto-connect attempts in progress */
 
 static void on_wifi_event(void *arg, esp_event_base_t base, int32_t id, void *data) {
     if (id == WIFI_EVENT_STA_START) {
         esp_wifi_connect();
     } else if (id == WIFI_EVENT_STA_DISCONNECTED) {
         s_connected = false;
+        if (s_trying) return; /* the attempt loop picks the next candidate */
         ESP_LOGW(TAG, "WiFi STA desconnectat, reintent...");
         esp_wifi_connect();
     } else if (id == WIFI_EVENT_AP_START) {
@@ -82,9 +84,8 @@ esp_err_t wifi_manager_init(void) {
     elbola_config_t cfg;
     config_store_get(&cfg);
     mdns_start();
-    if (cfg.wifi_ssid[0] != '\0') {
-        esp_err_t err = wifi_manager_connect_sta(cfg.wifi_ssid, cfg.wifi_pass);
-        if (err != ESP_OK) start_ap_internal();
+    if (cfg.wifi_network_count > 0) {
+        wifi_manager_connect_auto();
     } else {
         ESP_LOGI(TAG, "Sense WiFi configurat: mode hotspot");
         start_ap_internal();
@@ -104,6 +105,124 @@ esp_err_t wifi_manager_connect_sta(const char *ssid, const char *pass) {
     s_mode = ELBOLA_WIFI_STA;
     s_connected = false;
     ESP_LOGI(TAG, "Connectant a WiFi '%s'...", ssid);
+    return ESP_OK;
+}
+
+static const char *auth_label(wifi_auth_mode_t auth) {
+    switch (auth) {
+        case WIFI_AUTH_OPEN: return "open";
+        case WIFI_AUTH_WEP: return "wep";
+        case WIFI_AUTH_WPA_PSK: return "wpa";
+        case WIFI_AUTH_WPA2_PSK: return "wpa2";
+        case WIFI_AUTH_WPA_WPA2_PSK: return "wpa/wpa2";
+        case WIFI_AUTH_WPA3_PSK: return "wpa3";
+        case WIFI_AUTH_WPA2_WPA3_PSK: return "wpa2/wpa3";
+        default: return "unknown";
+    }
+}
+
+static esp_err_t sta_scan_records(wifi_ap_record_t **out, uint16_t *out_count) {
+    wifi_scan_config_t scan_cfg = { .scan_type = WIFI_SCAN_TYPE_ACTIVE, .show_hidden = false };
+    if (esp_wifi_scan_start(&scan_cfg, true) != ESP_OK) return ESP_FAIL;
+    uint16_t count = 0;
+    if (esp_wifi_scan_get_ap_num(&count) != ESP_OK || count == 0) return ESP_FAIL;
+    if (count > 32) count = 32;
+    wifi_ap_record_t *recs = malloc(sizeof(wifi_ap_record_t) * count);
+    if (!recs) return ESP_ERR_NO_MEM;
+    if (esp_wifi_scan_get_ap_records(&count, recs) != ESP_OK) { free(recs); return ESP_FAIL; }
+    *out = recs;
+    *out_count = count;
+    return ESP_OK;
+}
+
+esp_err_t wifi_manager_connect_auto(void) {
+    elbola_config_t cfg;
+    config_store_get(&cfg);
+    if (cfg.wifi_network_count == 0) { start_ap_internal(); return ESP_OK; }
+    ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
+    ESP_ERROR_CHECK(esp_wifi_start());
+    s_mode = ELBOLA_WIFI_STA;
+    s_connected = false;
+    wifi_ap_record_t *recs = NULL;
+    uint16_t nrec = 0;
+    if (sta_scan_records(&recs, &nrec) != ESP_OK) {
+        /* Scan failed: fall back to the first saved network. */
+        ESP_LOGW(TAG, "Escaneig fallit, intento la primera xarxa guardada");
+        return wifi_manager_connect_sta(cfg.wifi_networks[0].ssid, cfg.wifi_networks[0].pass);
+    }
+    /* Candidates: saved networks visible, strongest RSSI first. */
+    typedef struct { const wifi_network_t *net; int rssi; } cand_t;
+    cand_t cands[ELBOLA_MAX_WIFI_NETWORKS];
+    int ncand = 0;
+    for (int i = 0; i < cfg.wifi_network_count; i++) {
+        int best = -999;
+        for (uint16_t r = 0; r < nrec; r++)
+            if (strcmp((const char *)recs[r].ssid, cfg.wifi_networks[i].ssid) == 0 && recs[r].rssi > best)
+                best = recs[r].rssi;
+        if (best > -999) cands[ncand++] = (cand_t){ &cfg.wifi_networks[i], best };
+    }
+    free(recs);
+    if (ncand == 0) {
+        ESP_LOGW(TAG, "Cap xarxa guardada visible, intento la primera");
+        return wifi_manager_connect_sta(cfg.wifi_networks[0].ssid, cfg.wifi_networks[0].pass);
+    }
+    for (int i = 0; i < ncand; i++)
+        for (int j = i + 1; j < ncand; j++)
+            if (cands[j].rssi > cands[i].rssi) { cand_t t = cands[i]; cands[i] = cands[j]; cands[j] = t; }
+    s_trying = true;
+    for (int i = 0; i < ncand; i++) {
+        ESP_LOGI(TAG, "Auto-connect: intent %s (%d dBm)", cands[i].net->ssid, cands[i].rssi);
+        wifi_config_t wcfg = {0};
+        strncpy((char *)wcfg.sta.ssid, cands[i].net->ssid, sizeof(wcfg.sta.ssid) - 1);
+        strncpy((char *)wcfg.sta.password, cands[i].net->pass, sizeof(wcfg.sta.password) - 1);
+        wcfg.sta.threshold.authmode = WIFI_AUTH_WPA2_PSK;
+        if (esp_wifi_set_config(WIFI_IF_STA, &wcfg) != ESP_OK) continue;
+        esp_wifi_connect();
+        for (int t = 0; t < 120 && !s_connected; t++) vTaskDelay(pdMS_TO_TICKS(100));
+        if (s_connected) {
+            ESP_LOGI(TAG, "Auto-connect OK: %s", cands[i].net->ssid);
+            s_trying = false;
+            return ESP_OK;
+        }
+        esp_wifi_disconnect();
+    }
+    s_trying = false;
+    ESP_LOGW(TAG, "Auto-connect fallit, reintent en segon pla amb la primera");
+    return wifi_manager_connect_sta(cfg.wifi_networks[0].ssid, cfg.wifi_networks[0].pass);
+}
+
+esp_err_t wifi_manager_scan_json(char *buf, size_t buf_len) {
+    if (!buf || buf_len == 0) return ESP_ERR_INVALID_ARG;
+    bool was_ap = (s_mode == ELBOLA_WIFI_AP);
+    if (was_ap) {
+        /* Scanning needs STA mode; switch temporarily and restore AP. */
+        esp_wifi_stop();
+        ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
+        ESP_ERROR_CHECK(esp_wifi_start());
+    }
+    wifi_ap_record_t *recs = NULL;
+    uint16_t nrec = 0;
+    esp_err_t err = sta_scan_records(&recs, &nrec);
+    if (was_ap) start_ap_internal();
+    if (err != ESP_OK) { snprintf(buf, buf_len, "[]"); return err; }
+    /* Dedupe by SSID (strongest first), skip hidden. */
+    size_t pos = 0;
+    pos += snprintf(buf + pos, buf_len - pos, "[");
+    bool first = true;
+    for (uint16_t i = 0; i < nrec; i++) {
+        if (recs[i].ssid[0] == '\0') continue;
+        bool dup = false;
+        for (uint16_t j = 0; j < i; j++)
+            if (recs[j].ssid[0] && strcmp((const char *)recs[j].ssid, (const char *)recs[i].ssid) == 0) dup = true;
+        if (dup) continue;
+        if (pos + 128 >= buf_len) break;
+        pos += snprintf(buf + pos, buf_len - pos, "%s{\"ssid\":\"%s\",\"rssi\":%d,\"auth\":\"%s\",\"channel\":%d}",
+                        first ? "" : ",", (const char *)recs[i].ssid, recs[i].rssi,
+                        auth_label(recs[i].authmode), recs[i].primary);
+        first = false;
+    }
+    if (pos + 2 < buf_len) snprintf(buf + pos, buf_len - pos, "]");
+    free(recs);
     return ESP_OK;
 }
 

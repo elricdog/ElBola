@@ -43,7 +43,6 @@ async function refreshDashboard() {
 async function loadConfig() {
   try {
     const c = await api('/api/config');
-    $('#cfgWifiSsid').value = c.wifi_ssid || '';
     $('#cfgEndpoint').value = c.endpoint_url || '';
     $('#cfgLlmModel').value = c.llm_model || '';
     $('#cfgSttModel').value = c.stt_model || '';
@@ -54,8 +53,6 @@ async function loadConfig() {
 
 $('#btnSaveConfig').addEventListener('click', async () => {
   const body = {
-    wifi_ssid: $('#cfgWifiSsid').value,
-    wifi_pass: $('#cfgWifiPass').value,
     endpoint_url: $('#cfgEndpoint').value,
     llm_model: $('#cfgLlmModel').value,
     stt_model: $('#cfgSttModel').value,
@@ -65,10 +62,64 @@ $('#btnSaveConfig').addEventListener('click', async () => {
   if ($('#cfgApiKey').value) body.api_key = $('#cfgApiKey').value;
   try {
     await api('/api/config', { method: 'POST', body: JSON.stringify(body) });
-    $('#configMsg').textContent = 'Configuració desada. Reinicia el dispositiu per aplicar el canvi de WiFi.';
+    $('#configMsg').textContent = 'Configuració desada.';
     $('#cfgApiKey').value = '';
   } catch (e) { $('#configMsg').textContent = 'Error en desar: ' + e.message; }
 });
+
+/* ---------- WiFi (múltiples xarxes, auto-connexió) ---------- */
+async function loadWifiNetworks() {
+  try {
+    const nets = await api('/api/wifi/networks');
+    const ul = $('#wifiSavedList');
+    ul.innerHTML = '';
+    if (!nets.length) ul.innerHTML = '<li class="muted">Cap xarxa guardada.</li>';
+    for (const n of nets) {
+      const li = document.createElement('li');
+      li.textContent = n.ssid + ' ';
+      const del = document.createElement('button');
+      del.textContent = 'Esborra';
+      del.addEventListener('click', async () => {
+        try { await api('/api/wifi/networks/delete', { method: 'POST', body: JSON.stringify({ ssid: n.ssid }) }); loadWifiNetworks(); }
+        catch (e) { $('#wifiMsg').textContent = 'Error: ' + e.message; }
+      });
+      li.appendChild(del);
+      ul.appendChild(li);
+    }
+  } catch (e) { $('#wifiMsg').textContent = 'No s\'han pogut carregar les xarxes.'; }
+}
+$('#wifiSelect').addEventListener('change', () => {
+  if ($('#wifiSelect').value) $('#wifiSsid').value = $('#wifiSelect').value;
+});
+$('#btnWifiScan').addEventListener('click', async () => {
+  $('#wifiMsg').textContent = 'Escanejant…';
+  try {
+    const aps = await api('/api/wifi/scan');
+    const sel = $('#wifiSelect');
+    sel.innerHTML = '<option value="">— Tria una xarxa —</option>';
+    const seen = new Set();
+    for (const ap of aps.filter(a => a.ssid).sort((a, b) => b.rssi - a.rssi)) {
+      if (seen.has(ap.ssid)) continue;
+      seen.add(ap.ssid);
+      const opt = document.createElement('option');
+      opt.value = ap.ssid;
+      opt.textContent = `${ap.ssid} (${ap.rssi} dBm, ${ap.auth})`;
+      sel.appendChild(opt);
+    }
+    $('#wifiMsg').textContent = aps.length ? `${seen.size} xarxes trobades.` : 'Cap xarxa trobada.';
+  } catch (e) { $('#wifiMsg').textContent = 'Error escanejant: ' + e.message; }
+});
+$('#btnWifiAdd').addEventListener('click', async () => {
+  const ssid = $('#wifiSsid').value.trim();
+  if (!ssid) { $('#wifiMsg').textContent = 'Falta l\'SSID.'; return; }
+  try {
+    await api('/api/wifi/networks', { method: 'POST', body: JSON.stringify({ ssid, pass: $('#wifiPass').value }) });
+    $('#wifiMsg').textContent = `Xarxa «${ssid}» desada. Connectant…`;
+    $('#wifiPass').value = '';
+    loadWifiNetworks();
+  } catch (e) { $('#wifiMsg').textContent = 'Error: ' + e.message; }
+});
+loadWifiNetworks();
 
 /* ---------- XAT (Fase 2a) ---------- */
 let currentSessionId = null;

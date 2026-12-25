@@ -18,6 +18,7 @@
 #include "board_config.h"
 #include "wifi_manager.h"
 #include "touch_manager.h"
+#include "button_manager.h"
 #include "voice_turn.h"
 #include "audio_manager.h"
 
@@ -228,6 +229,34 @@ static void voice_turn_task(void *arg) {
     if (err != ESP_OK) ESP_LOGW(TAG, "Torn de veu per tàctil fallit: %s", esp_err_to_name(err));
     s_turn_running = false;
     vTaskDelete(NULL);
+}
+
+/* Short BOOT-button press state machine:
+ * idle -> listening (start voice turn); listening -> idle (cancel);
+ * speaking -> stop playback -> idle. */
+void display_manager_button_press(void *ctx) {
+    if (!s_inited) return;
+    if (s_recording) {
+        ESP_LOGI(TAG, "Botó: cancel·la l'escolta -> idle");
+        audio_manager_request_cancel();
+        display_manager_set_recording(false);
+        display_manager_set_face(FACE_IDLE);
+        return;
+    }
+    if (audio_manager_is_speaking()) {
+        ESP_LOGI(TAG, "Botó: atura la parla -> idle");
+        audio_manager_stop_playback();
+        display_manager_set_face(FACE_IDLE);
+        return;
+    }
+    if (!s_turn_running) {
+        s_turn_running = true;
+        ESP_LOGI(TAG, "Botó: inicia escolta");
+        if (xTaskCreate(voice_turn_task, "voice_touch", 16384, NULL, 4, NULL) != pdPASS) {
+            ESP_LOGE(TAG, "No s'ha pogut crear la tasca de veu");
+            s_turn_running = false;
+        }
+    }
 }
 
 static void on_tap(int x, int y, void *ctx) {
@@ -552,6 +581,7 @@ esp_err_t display_manager_init(void) {
     lvgl_port_unlock();
 
     touch_manager_set_tap_cb(on_tap, NULL);
+    button_manager_set_press_cb(display_manager_button_press, NULL);
     s_inited = true;
     ESP_LOGI(TAG, "Pantalla GC9A01 240x240 + LVGL llesta");
     return ESP_OK;
