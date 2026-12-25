@@ -5,6 +5,9 @@
 #include <time.h>
 #include <sys/stat.h>
 #include "esp_log.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "driver/gpio.h"
 #include "esp_vfs_fat.h"
 #include "driver/sdmmc_host.h"
 #include "sdmmc_cmd.h"
@@ -14,46 +17,79 @@ static const char *TAG = "sd_manager";
 static bool s_mounted = false;
 static sdmmc_card_t *s_card = NULL;
 
-esp_err_t sd_manager_init(void) {
-    if (s_mounted) return ESP_OK;
+/* The 1.28 BOX TF pinout is not published; probe free GPIO triples
+ * with a VFS mount attempt (the mount deinitializes the host on
+ * failure) until the card answers. */
+/* Only GPIOs valid on ESP32-S3 QFN56 (22-25 are not bonded out). */
+/* Only pins that fail fast (no card) and never hang the driver:
+ * 27-36 overlap PSRAM/flash strapping and hang sdmmc_host_init_slot. */
+static const struct { int clk, cmd, d0; } s_candidates[] = {
+    { 17, 21, 18 }, /* DualEye guide */
+    { 38, 39, 40 },
+    { 39, 40, 41 },
+    { 18, 21, 17 },
+    { 21, 17, 18 },
+};
+
+static esp_err_t try_mount(int clk, int cmd, int d0, bool format_if_failed) {
     sdmmc_host_t host = SDMMC_HOST_DEFAULT();
     host.slot = SDMMC_HOST_SLOT_0;
     host.flags = SDMMC_HOST_FLAG_1BIT;
     host.max_freq_khz = SDMMC_FREQ_DEFAULT;
-
     sdmmc_slot_config_t slot_config = SDMMC_SLOT_CONFIG_DEFAULT();
     slot_config.width = 1;
-    slot_config.clk = 17;
-    slot_config.cmd = 21;
-    slot_config.d0 = 18;
+    slot_config.clk = clk;
+    slot_config.cmd = cmd;
+    slot_config.d0 = d0;
     slot_config.d1 = -1;
     slot_config.d2 = -1;
     slot_config.d3 = -1;
     slot_config.cd = -1;
     slot_config.wp = -1;
-
     esp_vfs_fat_sdmmc_mount_config_t mount_config = {
-        /* Format a blank/unformatted card on first use. Only runs when
-         * the card answers but has no FAT filesystem. */
-        .format_if_mount_failed = true,
+        .format_if_mount_failed = format_if_failed,
         .max_files = 5,
         .allocation_unit_size = 16 * 1024,
     };
-    esp_err_t err = esp_vfs_fat_sdmmc_mount(SD_MOUNT_POINT, &host, &slot_config,
-                                            &mount_config, &s_card);
-    if (err != ESP_OK) {
-        ESP_LOGW(TAG, "TF no muntada (%s): segueixo amb SPIFFS", esp_err_to_name(err));
-        return err;
+    return esp_vfs_fat_sdmmc_mount(SD_MOUNT_POINT, &host, &slot_config,
+                                   &mount_config, &s_card);
+}
+
+/* Probe in a background task: repeated mount attempts can take
+ * seconds, which would trip the task watchdog on app_main. */
+static void sd_probe_task(void *arg) {
+    (void)arg;
+    for (size_t i = 0; i < sizeof(s_candidates) / sizeof(s_candidates[0]); i++) {
+        int clk = s_candidates[i].clk, cmd = s_candidates[i].cmd, d0 = s_candidates[i].d0;
+        if (!GPIO_IS_VALID_GPIO(clk) || !GPIO_IS_VALID_GPIO(cmd) || !GPIO_IS_VALID_GPIO(d0)) continue;
+        ESP_LOGI(TAG, "Prova TF CLK=%d CMD=%d D0=%d...", clk, cmd, d0);
+        /* format_if_mount_failed only formats when the card answers
+         * but has no FAT filesystem (blank card). */
+        if (try_mount(clk, cmd, d0, true) == ESP_OK) {
+            ESP_LOGI(TAG, "TF detectada: CLK=%d CMD=%d D0=%d", clk, cmd, d0);
+            s_mounted = true;
+            sdmmc_card_print_info(stdout, s_card);
+            /* Bulk storage becomes the file-manager base (plugins, documents). */
+            fm_set_base(SD_MOUNT_POINT);
+            mkdir("/sdcard/plugins", 0775);
+            mkdir("/sdcard/logs", 0775);
+            mkdir("/sdcard/docs", 0775);
+            ESP_LOGI(TAG, "TF muntada a %s (base de fitxers/plugins)", SD_MOUNT_POINT);
+            sd_log("Boot ElBola (TF muntada)");
+            break;
+        }
     }
-    s_mounted = true;
-    sdmmc_card_print_info(stdout, s_card);
-    /* Bulk storage becomes the file-manager base (plugins, documents). */
-    fm_set_base(SD_MOUNT_POINT);
-    mkdir("/sdcard/plugins", 0775);
-    mkdir("/sdcard/logs", 0775);
-    mkdir("/sdcard/docs", 0775);
-    ESP_LOGI(TAG, "TF muntada a %s (base de fitxers/plugins)", SD_MOUNT_POINT);
-    sd_log("Boot ElBola (TF muntada)");
+    if (!s_mounted)
+        ESP_LOGW(TAG, "TF no detectada a cap candidat: segueixo amb SPIFFS");
+    vTaskDelete(NULL);
+}
+
+esp_err_t sd_manager_init(void) {
+    if (s_mounted) return ESP_OK;
+    if (xTaskCreate(sd_probe_task, "sd_probe", 8192, NULL, 3, NULL) != pdPASS) {
+        ESP_LOGW(TAG, "No s'ha pogut crear la tasca de TF");
+        return ESP_ERR_NO_MEM;
+    }
     return ESP_OK;
 }
 
