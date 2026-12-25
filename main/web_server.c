@@ -838,7 +838,7 @@ esp_err_t web_server_start(void) {
     cfg.max_open_sockets = 7;
     cfg.max_uri_handlers = 48;
     cfg.lru_purge_enable = true;
-    cfg.stack_size = 12288;
+    cfg.stack_size = 24576; /* LLM streaming + cJSON parse needs headroom */
     /* Stack must be internal: handlers read NVS (flash cache disable
      * asserts on PSRAM stacks). Internal heap is tight but fits. */
     cfg.task_caps = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;

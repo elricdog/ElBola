@@ -43,6 +43,15 @@ button:disabled { opacity: .5; cursor: not-allowed; }
 label { display: block; margin: 10px 0; font-size: 14px; color: var(--muted); }
 label input { display: block; width: 100%; margin-top: 5px; padding: 9px 11px; border-radius: 8px;
               border: 1px solid var(--border); background: #0d1117; color: var(--text); font-size: 15px; }
+label select { display: block; width: 100%; margin-top: 5px; padding: 9px 11px; border-radius: 8px;
+               border: 1px solid var(--border); background: #0d1117; color: var(--text); font-size: 15px;
+               cursor: pointer; }
+label select:hover { border-color: var(--accent2); }
+label select:focus { outline: none; border-color: var(--accent2); }
+select option { background: var(--panel); color: var(--text); }
+#wifiSavedList { list-style: none; margin: 12px 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+#wifiSavedList li { display: flex; justify-content: space-between; align-items: center; gap: 10px;
+                    padding: 9px 11px; border-radius: 8px; background: var(--panel2); font-size: 14px; }
 label.check { display: flex; align-items: center; gap: 8px; color: var(--text); }
 label.check input { width: auto; margin: 0; }
 table { width: 100%; border-collapse: collapse; margin-top: 12px; }

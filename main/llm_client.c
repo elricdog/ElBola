@@ -131,6 +131,9 @@ static esp_err_t post_json(const char *url, const char *body, http_event_handle_
         .buffer_size = 4096,
     };
     if (is_https(url)) {
+        /* Pinned chain: leaf + ZeroSSL + Sectigo R46 + USERTrust root
+         * (public root from the Windows store). serveria presents the
+         * first three; without the root the chain never verifies. */
         client_cfg.cert_pem = SERVER_CA_PEM;
         client_cfg.cert_len = SERVER_CA_LEN;
         /* The serveria TLS terminator only accepts TLS 1.2 (TLS 1.3
