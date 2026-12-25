@@ -6,3 +6,7 @@
 *.elf
 *.map
 .DS_Store
+
+Certificates/
+*.key
+*.pem

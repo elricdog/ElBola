@@ -12,7 +12,6 @@
 #include "cJSON.h"
 #include "config_store.h"
 #include "wifi_manager.h"
-#include "ble_manager.h"
 #include "session_store.h"
 #include "conversation.h"
 #include "llm_client.h"
@@ -73,7 +72,7 @@ static esp_err_t handle_device_info(httpd_req_t *req) {
         "{\"chip\":\"esp32s3\",\"cores\":%d,\"revision\":\"%d.%d\","
         "\"mac\":\"%02X:%02X:%02X:%02X:%02X:%02X\","
         "\"psram_bytes\":%u,\"free_heap\":%u,\"min_free_heap\":%u,"
-        "\"uptime_s\":%lld,\"firmware\":\"elbola 0.1.0-ble\","
+        "\"uptime_s\":%lld,\"firmware\":\"elbola 0.2.0\","
         "\"wifi_mode\":%d,\"wifi_connected\":%s,\"wifi_ip\":\"%s\",\"wifi_rssi\":%d}",
         chip.cores, chip.revision / 100, chip.revision % 100,
         mac[0], mac[1], mac[2], mac[3], mac[4], mac[5],
@@ -92,11 +91,9 @@ static esp_err_t handle_config_get(httpd_req_t *req) {
     snprintf(buf, sizeof(buf),
         "{\"wifi_ssid\":\"%s\",\"endpoint_url\":\"%s\",\"llm_model\":\"%s\","
         "\"stt_model\":\"%s\",\"stt_language\":\"%s\",\"tts_voice\":\"%s\","
-        "\"api_key_set\":%s,\"ble_enabled\":%s,\"ble_advertise\":%s,\"ble_scan_duration_ms\":%lu}",
+        "\"api_key_set\":%s}",
         cfg.wifi_ssid, cfg.endpoint_url, cfg.llm_model, cfg.stt_model, cfg.stt_language,
-        cfg.tts_voice, cfg.api_key[0] ? "true" : "false",
-        cfg.ble_enabled ? "true" : "false", cfg.ble_advertise ? "true" : "false",
-        (unsigned long)cfg.ble_scan_ms);
+        cfg.tts_voice, cfg.api_key[0] ? "true" : "false");
     return send_json(req, buf);
 }
 
@@ -120,95 +117,11 @@ static esp_err_t handle_config_post(httpd_req_t *req) {
     GET_STR(stt_model, "stt_model");
     GET_STR(stt_language, "stt_language");
     GET_STR(tts_voice, "tts_voice");
-    GET_BOOL(ble_enabled, "ble_enabled");
-    GET_BOOL(ble_advertise, "ble_advertise");
-    item = cJSON_GetObjectItem(root, "ble_scan_duration_ms");
-    if (cJSON_IsNumber(item) && item->valuedouble >= 1000 && item->valuedouble <= 60000)
-        cfg.ble_scan_ms = (uint32_t)item->valuedouble;
     #undef GET_STR
-    #undef GET_BOOL
     cJSON_Delete(root);
     esp_err_t err = config_store_set(&cfg);
     if (err != ESP_OK) return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "No s'ha pogut guardar");
-    ble_manager_set_enabled(cfg.ble_enabled);
     if (cfg.wifi_ssid[0]) wifi_manager_connect_sta(cfg.wifi_ssid, cfg.wifi_pass);
-    return send_json(req, "{\"ok\":true}");
-}
-
-static esp_err_t handle_ble_status(httpd_req_t *req) {
-    char buf[1024];
-    if (ble_manager_status_json(buf, sizeof(buf)) != ESP_OK)
-        return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "BLE no disponible");
-    return send_json(req, buf);
-}
-
-static esp_err_t handle_ble_devices(httpd_req_t *req) {
-    char *buf = malloc(8192);
-    if (!buf) return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Sense memòria");
-    esp_err_t err = ble_manager_devices_json(buf, 8192);
-    if (err != ESP_OK) { free(buf); return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "BLE no disponible"); }
-    esp_err_t send_err = send_json(req, buf);
-    free(buf);
-    return send_err;
-}
-
-static esp_err_t handle_ble_services(httpd_req_t *req) {
-    char *buf = malloc(8192);
-    if (!buf) return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Sense memòria");
-    esp_err_t err = ble_manager_services_json(buf, 8192);
-    if (err != ESP_OK) { free(buf); return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "BLE no disponible"); }
-    esp_err_t send_err = send_json(req, buf);
-    free(buf);
-    return send_err;
-}
-
-static esp_err_t handle_ble_scan(httpd_req_t *req) {
-    char body[256] = {0};
-    int len = httpd_req_recv(req, body, sizeof(body) - 1);
-    uint32_t duration = 10000;
-    if (len > 0) {
-        body[len] = '\0';
-        cJSON *root = cJSON_Parse(body);
-        if (root) {
-            cJSON *item = cJSON_GetObjectItem(root, "duration_ms");
-            if (cJSON_IsNumber(item)) duration = (uint32_t)item->valuedouble;
-            cJSON_Delete(root);
-        }
-    }
-    esp_err_t err = ble_manager_start_scan(duration);
-    if (err != ESP_OK) return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Escaneig fallit");
-    return send_json(req, "{\"ok\":true,\"scanning\":true}");
-}
-
-static esp_err_t handle_ble_stop_scan(httpd_req_t *req) {
-    (void)httpd_req_recv(req, NULL, 0);
-    esp_err_t err = ble_manager_stop_scan();
-    if (err != ESP_OK) return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Atura d'escaneig fallit");
-    return send_json(req, "{\"ok\":true,\"scanning\":false}");
-}
-
-static esp_err_t handle_ble_connect(httpd_req_t *req) {
-    char body[256];
-    int len = httpd_req_recv(req, body, sizeof(body) - 1);
-    if (len <= 0) return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Cos buit");
-    body[len] = '\0';
-    cJSON *root = cJSON_Parse(body);
-    if (!root) return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "JSON invalid");
-    cJSON *addr = cJSON_GetObjectItem(root, "address");
-    if (!cJSON_IsString(addr) || !addr->valuestring) { cJSON_Delete(root); return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Falta address"); }
-    char addr_copy[18];
-    strncpy(addr_copy, addr->valuestring, sizeof(addr_copy) - 1);
-    addr_copy[sizeof(addr_copy) - 1] = '\0';
-    cJSON_Delete(root);
-    esp_err_t err = ble_manager_connect(addr_copy);
-    if (err != ESP_OK) return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Connexió fallida");
-    return send_json(req, "{\"ok\":true,\"connecting\":true}");
-}
-
-static esp_err_t handle_ble_disconnect(httpd_req_t *req) {
-    (void)httpd_req_recv(req, NULL, 0);
-    esp_err_t err = ble_manager_disconnect();
-    if (err != ESP_OK) return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Desconnexió fallida");
     return send_json(req, "{\"ok\":true}");
 }
 
@@ -827,13 +740,6 @@ esp_err_t web_server_start(void) {
         { .uri = "/api/device/info", .method = HTTP_GET, .handler = handle_device_info },
         { .uri = "/api/config", .method = HTTP_GET, .handler = handle_config_get },
         { .uri = "/api/config", .method = HTTP_POST, .handler = handle_config_post },
-        { .uri = "/api/ble/status", .method = HTTP_GET, .handler = handle_ble_status },
-        { .uri = "/api/ble/devices", .method = HTTP_GET, .handler = handle_ble_devices },
-        { .uri = "/api/ble/services", .method = HTTP_GET, .handler = handle_ble_services },
-        { .uri = "/api/ble/scan", .method = HTTP_POST, .handler = handle_ble_scan },
-        { .uri = "/api/ble/stop_scan", .method = HTTP_POST, .handler = handle_ble_stop_scan },
-        { .uri = "/api/ble/connect", .method = HTTP_POST, .handler = handle_ble_connect },
-        { .uri = "/api/ble/disconnect", .method = HTTP_POST, .handler = handle_ble_disconnect },
         { .uri = "/api/sessions", .method = HTTP_GET, .handler = handle_sessions_list },
         { .uri = "/api/sessions", .method = HTTP_POST, .handler = handle_sessions_create },
         { .uri = "/api/sessions/*", .method = HTTP_GET, .handler = handle_session_get },

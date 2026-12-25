@@ -15,7 +15,6 @@
     </div>
     <nav>
       <button data-page="dashboard" class="active">Tauler</button>
-      <button data-page="bluetooth">Bluetooth</button>
       <button data-page="chat">Xat</button>
       <button data-page="files">Fitxers</button>
       <button data-page="plugins">Plugins</button>
@@ -31,60 +30,8 @@
       <div class="cards" id="deviceCards"></div>
       <div class="panel">
         <h2>Accés ràpid</h2>
-        <p>Des d'aquí tens accés a <strong>Bluetooth</strong> (escaneig i connexió BLE), <strong>Xat</strong> amb l'assistent, <strong>Fitxers</strong> del dispositiu, <strong>Plugins</strong> i <strong>Configuració</strong> (WiFi, endpoint, OTA).</p>
-        <button onclick="showPage('bluetooth')">Anar a Bluetooth →</button>
-      </div>
-    </section>
-
-    <!-- BLUETOOTH -->
-    <section id="page-bluetooth" class="page">
-      <h1>Bluetooth</h1>
-      <div class="banner warn">
-        <strong>Bluetooth LE (BLE) només.</strong> L'ESP32-S3 no té Bluetooth Classic (BR/EDR): els auriculars
-        A2DP/HFP no es poden connectar directament. Per a àudio clàssic caldrà un mòdul extern (fase de maquinari).
-        LE Audio: <span id="leAudioNote">pendent de validació</span>.
-      </div>
-
-      <div class="cards" id="bleCards"></div>
-
-      <div class="panel">
-        <div class="panel-head">
-          <h2>Dispositius BLE</h2>
-          <div>
-            <label>Durada (ms)
-              <input id="scanDuration" type="number" value="10000" min="1000" max="60000" step="1000">
-            </label>
-            <button id="btnScan" class="primary">Escanejar</button>
-            <button id="btnStopScan">Aturar</button>
-          </div>
-        </div>
-        <div id="bleStateLine" class="muted">Prem «Escanejar» per cercar dispositius BLE.</div>
-        <table id="bleTable" hidden>
-          <thead><tr><th>Nom</th><th>Adreça</th><th>RSSI</th><th>Connectable</th><th></th></tr></thead>
-          <tbody></tbody>
-        </table>
-        <div id="bleEmpty" class="muted">Encara no hi ha resultats d'escaneig.</div>
-      </div>
-
-      <div class="panel" id="connectedPanel" hidden>
-        <div class="panel-head">
-          <h2>Dispositiu connectat</h2>
-          <button id="btnDisconnect" class="danger">Desconnectar</button>
-        </div>
-        <p id="connectedInfo" class="muted"></p>
-        <h3>Serveis GATT</h3>
-        <div id="servicesList" class="muted">Descobrint serveis…</div>
-      </div>
-
-      <div class="panel">
-        <h2>Configuració Bluetooth</h2>
-        <label class="check"><input id="cfgBleEnabled" type="checkbox"> Bluetooth activat</label>
-        <label class="check"><input id="cfgBleAdvertise" type="checkbox"> Publicitar com a «ElBola» (ser detectable)</label>
-        <label>Durada d'escaneig per defecte (ms)
-          <input id="cfgScanDuration" type="number" min="1000" max="60000" step="1000">
-        </label>
-        <button id="btnSaveBle" class="primary">Desar configuració Bluetooth</button>
-        <p id="bleSaveMsg" class="muted"></p>
+        <p>Des d'aquí tens accés a <strong>Xat</strong> amb l'assistent (amb veu), <strong>Fitxers</strong> del dispositiu, <strong>Plugins</strong> i <strong>Configuració</strong> (WiFi, endpoint, OTA).</p>
+        <button onclick="showPage('chat')">Anar al Xat →</button>
       </div>
     </section>
 

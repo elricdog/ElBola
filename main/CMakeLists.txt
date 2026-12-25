@@ -3,7 +3,6 @@ idf_component_register(
         "main.c"
         "config_store.c"
         "wifi_manager.c"
-        "ble_manager.c"
         "llm_client.c"
         "session_store.c"
         "conversation.c"
@@ -28,7 +27,6 @@ idf_component_register(
         esp_netif
         esp_event
         nvs_flash
-        bt
         esp_psram
         esp_http_client
         app_update

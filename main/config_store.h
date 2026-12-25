@@ -18,9 +18,6 @@ typedef struct {
     char stt_model[32];
     char stt_language[8];
     char tts_voice[48];
-    bool ble_enabled;
-    bool ble_advertise;
-    uint32_t ble_scan_ms;
 } elbola_config_t;
 
 esp_err_t config_store_init(void);

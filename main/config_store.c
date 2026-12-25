@@ -20,9 +20,6 @@ static void config_defaults(elbola_config_t *cfg) {
     snprintf(cfg->stt_model, sizeof(cfg->stt_model), "%s", ELBOLA_DEFAULT_STT_MODEL);
     snprintf(cfg->stt_language, sizeof(cfg->stt_language), "%s", ELBOLA_DEFAULT_STT_LANGUAGE);
     snprintf(cfg->tts_voice, sizeof(cfg->tts_voice), "%s", ELBOLA_DEFAULT_TTS_VOICE);
-    cfg->ble_enabled = true;
-    cfg->ble_advertise = true;
-    cfg->ble_scan_ms = 10000;
 }
 
 static esp_err_t nvs_get_str_safe(nvs_handle_t h, const char *key, char *out, size_t len) {
@@ -59,12 +56,6 @@ esp_err_t config_store_get(elbola_config_t *cfg) {
     nvs_get_str_safe(h, "stt_model", cfg->stt_model, sizeof(cfg->stt_model));
     nvs_get_str_safe(h, "stt_language", cfg->stt_language, sizeof(cfg->stt_language));
     nvs_get_str_safe(h, "tts_voice", cfg->tts_voice, sizeof(cfg->tts_voice));
-    uint8_t v;
-    if (nvs_get_u8(h, "ble_enabled", &v) == ESP_OK) cfg->ble_enabled = v != 0;
-    if (nvs_get_u8(h, "ble_advertise", &v) == ESP_OK) cfg->ble_advertise = v != 0;
-    uint32_t u;
-    if (nvs_get_u32(h, "ble_scan_ms", &u) == ESP_OK && u >= 1000 && u <= 60000)
-        cfg->ble_scan_ms = u;
     nvs_close(h);
     /* Fall back to defaults for fields left empty by older firmware. */
     if (!cfg->endpoint_url[0]) snprintf(cfg->endpoint_url, sizeof(cfg->endpoint_url), "%s", ELBOLA_DEFAULT_ENDPOINT);
@@ -90,15 +81,12 @@ esp_err_t config_store_set(const elbola_config_t *cfg) {
     nvs_set_str(h, "stt_model", cfg->stt_model);
     nvs_set_str(h, "stt_language", cfg->stt_language);
     nvs_set_str(h, "tts_voice", cfg->tts_voice);
-    nvs_set_u8(h, "ble_enabled", cfg->ble_enabled ? 1 : 0);
-    nvs_set_u8(h, "ble_advertise", cfg->ble_advertise ? 1 : 0);
-    nvs_set_u32(h, "ble_scan_ms", cfg->ble_scan_ms);
     err = nvs_commit(h);
     nvs_close(h);
     if (err == ESP_OK) {
         s_cache = *cfg;
         s_cache_valid = true;
-        ESP_LOGI(TAG, "Configuracio guardada (SSID='%s', BLE=%d)", cfg->wifi_ssid, cfg->ble_enabled);
+        ESP_LOGI(TAG, "Configuracio guardada (SSID='%s')", cfg->wifi_ssid);
     }
     return err;
 }

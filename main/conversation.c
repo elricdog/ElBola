@@ -8,7 +8,6 @@
 #include "llm_client.h"
 #include "session_store.h"
 #include "wifi_manager.h"
-#include "ble_manager.h"
 #include "file_manager.h"
 #include "plugin_manager.h"
 #include "display_manager.h"
@@ -18,7 +17,7 @@ static const char *TAG = "conversation";
 static const char *SYSTEM_PROMPT =
     "Ets l'ElBola, un assistent de veu i de xat que viu dins un dispositiu ESP32-S3. "
     "Respon SEMPRE en català, de forma clara i concisa. Si et demanen una acció sobre "
-    "el dispositiu (estat, Bluetooth, escaneig), usa les eines disponibles. "
+    "el dispositiu (estat), usa les eines disponibles. "
     "No inventis dades del dispositiu: consulta-les amb les eines.";
 
 static cJSON *build_tools(void) {
@@ -29,24 +28,6 @@ static cJSON *build_tools(void) {
     cJSON_AddStringToObject(fn, "name", "get_device_status");
     cJSON_AddStringToObject(fn, "description", "Obté l'estat del dispositiu: IP, WiFi, heap, PSRAM, uptime.");
     cJSON *params = cJSON_AddObjectToObject(fn, "parameters");
-    cJSON_AddStringToObject(params, "type", "object");
-    cJSON_AddItemToArray(tools, t);
-
-    t = cJSON_CreateObject();
-    cJSON_AddStringToObject(t, "type", "function");
-    fn = cJSON_AddObjectToObject(t, "function");
-    cJSON_AddStringToObject(fn, "name", "get_ble_status");
-    cJSON_AddStringToObject(fn, "description", "Obté l'estat Bluetooth LE: activat, estat, adreça, connexió.");
-    params = cJSON_AddObjectToObject(fn, "parameters");
-    cJSON_AddStringToObject(params, "type", "object");
-    cJSON_AddItemToArray(tools, t);
-
-    t = cJSON_CreateObject();
-    cJSON_AddStringToObject(t, "type", "function");
-    fn = cJSON_AddObjectToObject(t, "function");
-    cJSON_AddStringToObject(fn, "name", "ble_scan");
-    cJSON_AddStringToObject(fn, "description", "Escaneja dispositius Bluetooth LE durant uns segons i retorna la llista.");
-    params = cJSON_AddObjectToObject(fn, "parameters");
     cJSON_AddStringToObject(params, "type", "object");
     cJSON_AddItemToArray(tools, t);
 
@@ -108,18 +89,6 @@ static char *exec_tool(const char *name, const char *arguments) {
                  ip, (int)wifi_manager_get_mode(), wifi_manager_is_connected() ? "true" : "false",
                  wifi_manager_get_rssi(), (unsigned)esp_get_free_heap_size(),
                  (unsigned)esp_psram_get_size());
-        return out;
-    }
-    if (strcmp(name, "get_ble_status") == 0) {
-        char *out = malloc(1024);
-        ble_manager_status_json(out, 1024);
-        return out;
-    }
-    if (strcmp(name, "ble_scan") == 0) {
-        ble_manager_start_scan(5000);
-        /* Return immediately; results are visible via get_ble_status/devices. */
-        char *out = malloc(128);
-        snprintf(out, 128, "{\"scanning\":true,\"duration_ms\":5000}");
         return out;
     }
     if (strcmp(name, "list_plugins") == 0) {

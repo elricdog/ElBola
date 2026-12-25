@@ -8,7 +8,6 @@
 #include "freertos/task.h"
 #include "config_store.h"
 #include "wifi_manager.h"
-#include "ble_manager.h"
 #include "session_store.h"
 #include "web_server.h"
 #include "display_manager.h"
@@ -18,7 +17,7 @@
 static const char *TAG = "elbola";
 
 /* Serial provisioning fallback (useful when the PC has no WiFi to join the AP).
- * Commands: "wifi <ssid> <pass>", "ble on|off", "help". */
+ * Commands: "wifi <ssid> <pass>", "help". */
 static void serial_provision_task(void *arg) {
     (void)arg;
     uart_config_t cfg = {
@@ -55,15 +54,8 @@ static void serial_provision_task(void *arg) {
                         wifi_manager_connect_sta(ssid, pass);
                     }
                 }
-            } else if (strcmp(line, "ble on") == 0 || strcmp(line, "ble off") == 0) {
-                bool on = strcmp(line, "ble on") == 0;
-                elbola_config_t c;
-                config_store_get(&c);
-                c.ble_enabled = on;
-                config_store_set(&c);
-                ble_manager_set_enabled(on);
             } else if (strcmp(line, "help") == 0) {
-                ESP_LOGI(TAG, "Comandes: wifi <ssid> <pass> | ble on|off | help");
+                ESP_LOGI(TAG, "Comandes: wifi <ssid> <pass> | help");
             }
             len = 0;
         } else if (len < sizeof(line) - 1) {
@@ -73,19 +65,17 @@ static void serial_provision_task(void *arg) {
 }
 
 void app_main(void) {
-    ESP_LOGI(TAG, "=== ElBola 0.1.0-ble (ESP32-S3, jarvis-ball) ===");
+    ESP_LOGI(TAG, "=== ElBola (ESP32-S3, jarvis-ball) ===");
     ESP_ERROR_CHECK(config_store_init());
     ESP_ERROR_CHECK(session_store_init());
-    /* Order matters: internal DRAM (~190 KB) must hold WiFi + BT
-     * controller DMA + httpd stack. BLE first (DMA allocation), then
-     * WiFi, then display (PSRAM draw buffers, small internal cost),
-     * then web (internal httpd stack; flash access asserts on PSRAM
-     * stacks). Audio first: I2S DMA is idle between uses. */
+    /* Order matters: internal DRAM (~190 KB) must hold WiFi + httpd
+     * stack. Audio first (I2S DMA is idle between uses), then display
+     * (its DMA buffers need contiguous internal RAM that the WiFi
+     * driver fragments), then WiFi, then web (internal httpd stack;
+     * flash access asserts on PSRAM stacks). */
     if (audio_manager_init() != ESP_OK)
         ESP_LOGW(TAG, "Àudio no disponible (continuant sense micròfon/altaveu)");
     ESP_LOGI(TAG, "heap intern després audio: %u", (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
-    ESP_ERROR_CHECK(ble_manager_init());
-    ESP_LOGI(TAG, "heap intern després ble: %u", (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
     /* Display before WiFi: its DMA buffers need contiguous internal RAM
      * that the WiFi driver fragments. */
     if (display_manager_init() != ESP_OK)

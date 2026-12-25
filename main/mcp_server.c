@@ -9,7 +9,6 @@
 #include "esp_sntp.h"
 #include "cJSON.h"
 #include "wifi_manager.h"
-#include "ble_manager.h"
 #include "file_manager.h"
 #include "config_store.h"
 
@@ -24,10 +23,7 @@ typedef struct {
 
 static const mcp_tool_def_t TOOLS[] = {
     {"get_device_status", "Estat del dispositiu: IP, WiFi, heap, PSRAM, uptime.", NULL, NULL},
-    {"get_ble_status", "Estat Bluetooth LE: activat, estat, adreça, connexió.", NULL, NULL},
-    {"ble_scan", "Escaneja dispositius Bluetooth LE durant uns segons.", NULL, NULL},
     {"get_time", "Hora actual (SNTP) i estat de sincronització.", NULL, NULL},
-    {"set_ble_enabled", "Activa o desactiva el Bluetooth LE.", "enabled", "true o false"},
     {"file_list", "Llista els fitxers d'una carpeta del dispositiu (webdata).", "path", "Carpeta, ex: / o /plugins"},
     {"file_read", "Llegeix el contingut d'un fitxer de text del dispositiu.", "path", "Fitxer, ex: /plugins/index.html"},
     {"file_write", "Crea o sobrescriu un fitxer de text del dispositiu.", "path", "Fitxer"},
@@ -46,33 +42,10 @@ static char *exec_mcp_tool(const char *name, cJSON *args) {
                  (unsigned)esp_psram_get_size(), (long long)(esp_timer_get_time() / 1000000LL));
         return out;
     }
-    if (strcmp(name, "get_ble_status") == 0) {
-        char *out = malloc(1024);
-        ble_manager_status_json(out, 1024);
-        return out;
-    }
-    if (strcmp(name, "ble_scan") == 0) {
-        ble_manager_start_scan(5000);
-        char *out = malloc(64);
-        snprintf(out, 64, "{\"scanning\":true,\"duration_ms\":5000}");
-        return out;
-    }
     if (strcmp(name, "get_time") == 0) {
         time_t t = time(NULL);
         char *out = malloc(256);
         snprintf(out, 256, "{\"epoch\":%lld,\"sntp_status\":%d}", (long long)t, (int)esp_sntp_get_sync_status());
-        return out;
-    }
-    if (strcmp(name, "set_ble_enabled") == 0) {
-        cJSON *v = args ? cJSON_GetObjectItem(args, "enabled") : NULL;
-        bool on = cJSON_IsBool(v) ? cJSON_IsTrue(v) : false;
-        elbola_config_t cfg;
-        config_store_get(&cfg);
-        cfg.ble_enabled = on;
-        config_store_set(&cfg);
-        ble_manager_set_enabled(on);
-        char *out = malloc(64);
-        snprintf(out, 64, "{\"ble_enabled\":%s}", on ? "true" : "false");
         return out;
     }
     if (strcmp(name, "file_list") == 0) {

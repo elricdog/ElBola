@@ -8,7 +8,6 @@ endpoint OpenAI-compatible i sistema MCP amb plugins.
 
 | Fase | Estat |
 |---|---|
-| 7 — BLE a la web | ✅ Escaneig, connexió, descobriment GATT |
 | 1 — Config / web | ✅ Hotspot + STA + mDNS, config NVS, endpoint per defecte |
 | 2a — Xat + LLM + tools + TTS | ✅ Streaming SSE, sessions persistents, function-calling, TTS WAV |
 | 2b — Àudio full-duplex | ✅ ES8311 + I2S 24 kHz, `voice/speak` i `voice/listen` (gravació → STT → xat → TTS), guarda d'eco per energia + barge-in. AEC complet (AFE) pendent |
@@ -47,7 +46,6 @@ es connecta en mode STA i respon també a `http://elbola.local/`.
 ## API
 
 - `GET /api/health`, `GET /api/device/info`, `GET /api/config`, `POST /api/config`
-- `GET /api/ble/status|devices|services`, `POST /api/ble/scan|stop_scan|connect|disconnect`
 - `GET|POST /api/sessions`, `GET|DELETE /api/sessions/*`, `POST /api/chat` (SSE)
 - `POST /api/tts`, `POST /api/stt`, `GET /api/llm/health`, `GET /api/time`
 - `POST /api/voice/speak`, `POST /api/voice/listen`, `GET /api/audio/status`
@@ -59,7 +57,7 @@ es connecta en mode STA i respon també a `http://elbola.local/`.
 ## Notes de hardware
 
 - Pins del board: `main/board_config.h` (Spotpear ESP32-S3 1.28 BOX).
-- L'ordre d'inicialització importa (RAM interna ~190 KB): àudio → BLE →
+- L'ordre d'inicialització importa (RAM interna ~190 KB): àudio →
   pantalla → WiFi → web → SD. La tasca httpd usa stack intern (l'accés a
   flash afirma amb stacks a PSRAM) i la config es serveix des d'una cache RAM.
 - TF: pins actuals CLK=17, CMD=21, D0=18 (de la guia DualEye); el BOX pot
