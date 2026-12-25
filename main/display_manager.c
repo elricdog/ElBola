@@ -12,6 +12,7 @@
 #include "driver/spi_master.h"
 #include "driver/gpio.h"
 #include "esp_adc/adc_oneshot.h"
+#include "esp_adc/adc_cali.h"
 #include "esp_heap_caps.h"
 #include "lvgl.h"
 #include "others/snapshot/lv_snapshot.h"
@@ -61,6 +62,27 @@ static lv_obj_t *s_wd_ip = NULL;
 static lv_obj_t *s_wd_rssi = NULL;
 static char s_text_buf[512] = "";
 static adc_oneshot_unit_handle_t s_adc = NULL;
+static adc_cali_handle_t s_adc_cali = NULL;
+static float s_batt_ema = -1.0f; /* filtered battery voltage (V) */
+
+/* Li-ion discharge curve (voltage -> percent), interpolated. */
+static int battery_percent_from_voltage(float v) {
+    static const struct { float v; int pct; } tbl[] = {
+        { 4.20f, 100 }, { 4.15f, 95 }, { 4.10f, 90 }, { 4.05f, 85 },
+        { 4.00f, 75 },  { 3.95f, 65 }, { 3.90f, 55 }, { 3.85f, 45 },
+        { 3.80f, 35 },  { 3.75f, 25 }, { 3.70f, 20 }, { 3.60f, 10 },
+        { 3.50f, 5 },   { 3.40f, 2 },  { 3.30f, 0 },
+    };
+    if (v >= tbl[0].v) return 100;
+    if (v <= tbl[sizeof(tbl) / sizeof(tbl[0]) - 1].v) return 0;
+    for (size_t i = 0; i + 1 < sizeof(tbl) / sizeof(tbl[0]); i++) {
+        if (v <= tbl[i].v && v >= tbl[i + 1].v) {
+            float f = (tbl[i].v - v) / (tbl[i].v - tbl[i + 1].v);
+            return (int)(tbl[i].pct + f * (tbl[i + 1].pct - tbl[i].pct) + 0.5f);
+        }
+    }
+    return 0;
+}
 static bool s_turn_running = false;
 
 /* Pixel-robot face: eyes are 5x5 block rings with a dark pupil,
@@ -367,6 +389,12 @@ esp_err_t display_manager_init(void) {
     if (adc_oneshot_new_unit(&adc_init, &s_adc) == ESP_OK) {
         adc_oneshot_chan_cfg_t chan_cfg = { .atten = ADC_ATTEN_DB_12, .bitwidth = ADC_BITWIDTH_12 };
         adc_oneshot_config_channel(s_adc, ADC_CHANNEL_0, &chan_cfg);
+        /* eFuse curve-fitting calibration when available: the raw ADC
+         * is non-linear and off by several percent without it. */
+        adc_cali_curve_fitting_config_t cali_cfg = {
+            .unit_id = ADC_UNIT_1, .atten = ADC_ATTEN_DB_12, .bitwidth = ADC_BITWIDTH_12 };
+        if (adc_cali_create_scheme_curve_fitting(&cali_cfg, &s_adc_cali) != ESP_OK)
+            s_adc_cali = NULL;
         gpio_config_t chg = { .pin_bit_mask = 1ULL << BATTERY_CHARGING_PIN, .mode = GPIO_MODE_INPUT,
                               .pull_up_en = GPIO_PULLUP_ENABLE, .pull_down_en = GPIO_PULLDOWN_DISABLE,
                               .intr_type = GPIO_INTR_DISABLE };
@@ -657,8 +685,9 @@ esp_err_t display_manager_capture_bmp(uint8_t **out, size_t *len) {
     uint32_t img_size = row_bytes * h;
     uint8_t *bmp = heap_caps_malloc(54 + img_size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!bmp) { free(pxbuf); return ESP_ERR_NO_MEM; }
+    memset(bmp, 0, 54);
     uint16_t *px = (uint16_t *)db.data;
-    /* BMP header (bottom-up, BGR). */
+    /* BMP header (top-down, BGR, no compression). */
     bmp[0] = 'B'; bmp[1] = 'M';
     uint32_t file_size = 54 + img_size;
     memcpy(bmp + 2, &file_size, 4);
@@ -672,6 +701,8 @@ esp_err_t display_manager_capture_bmp(uint8_t **out, size_t *len) {
     uint16_t planes = 1, bpp = 24;
     memcpy(bmp + 26, &planes, 2);
     memcpy(bmp + 28, &bpp, 2);
+    uint32_t compression = 0;
+    memcpy(bmp + 30, &compression, 4);
     memcpy(bmp + 34, &img_size, 4);
     for (uint32_t y = 0; y < h; y++) {
         uint8_t *row = bmp + 54 + y * row_bytes;
@@ -696,12 +727,26 @@ void display_manager_tick(void) {
     int pct = -1;
     bool charging = false;
     if (s_adc) {
-        int raw = 0;
-        if (adc_oneshot_read(s_adc, ADC_CHANNEL_0, &raw) == ESP_OK) {
-            float vbat = (float)raw / 4095.0f * 3.3f * 2.0f; /* assumed 1:2 divider */
-            pct = (int)((vbat - 3.3f) / (4.2f - 3.3f) * 100.0f);
-            if (pct < 0) pct = 0;
-            if (pct > 100) pct = 100;
+        /* Average 16 samples, then low-pass across ticks: a single raw
+         * sample flips the displayed percent between adjacent values
+         * (e.g. 79 <-> 80) whenever the voltage sits on a boundary. */
+        int sum = 0, ok = 0;
+        for (int i = 0; i < 16; i++) {
+            int raw = 0;
+            if (adc_oneshot_read(s_adc, ADC_CHANNEL_0, &raw) == ESP_OK) { sum += raw; ok++; }
+        }
+        if (ok > 0) {
+            float vpin;
+            if (s_adc_cali) {
+                int mv = 0;
+                if (adc_cali_raw_to_voltage(s_adc_cali, sum / ok, &mv) == ESP_OK) vpin = mv / 1000.0f;
+                else vpin = (float)(sum / ok) / 4095.0f * 3.3f;
+            } else {
+                vpin = (float)(sum / ok) / 4095.0f * 3.3f;
+            }
+            float vbat = vpin * 2.0f; /* assumed 1:2 divider */
+            s_batt_ema = (s_batt_ema < 0) ? vbat : s_batt_ema * 0.75f + vbat * 0.25f;
+            pct = battery_percent_from_voltage(s_batt_ema);
             charging = gpio_get_level(BATTERY_CHARGING_PIN) == 1;
         }
     }
