@@ -363,6 +363,18 @@ static esp_err_t handle_audio_aec(httpd_req_t *req) {
     return send_json(req, buf);
 }
 
+static esp_err_t handle_display_screenshot(httpd_req_t *req) {
+    uint8_t *bmp = NULL;
+    size_t len = 0;
+    if (display_manager_capture_bmp(&bmp, &len) != ESP_OK || !bmp)
+        return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Captura fallida");
+    httpd_resp_set_type(req, "image/bmp");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    esp_err_t err = httpd_resp_send(req, (const char *)bmp, len);
+    free(bmp);
+    return err;
+}
+
 static esp_err_t handle_voice_speak(httpd_req_t *req) {
     if (!audio_manager_is_ready())
         return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Àudio no disponible");
@@ -798,6 +810,7 @@ esp_err_t web_server_start(void) {
         { .uri = "/api/touch/status", .method = HTTP_GET, .handler = handle_touch_status },
         { .uri = "/api/audio/status", .method = HTTP_GET, .handler = handle_audio_status },
         { .uri = "/api/audio/aec", .method = HTTP_POST, .handler = handle_audio_aec },
+        { .uri = "/api/display/screenshot", .method = HTTP_GET, .handler = handle_display_screenshot },
         { .uri = "/api/voice/speak", .method = HTTP_POST, .handler = handle_voice_speak },
         { .uri = "/api/voice/speak_async", .method = HTTP_POST, .handler = handle_voice_speak_async },
         { .uri = "/api/voice/listen", .method = HTTP_POST, .handler = handle_voice_listen },

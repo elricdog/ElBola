@@ -12,7 +12,9 @@
 #include "driver/spi_master.h"
 #include "driver/gpio.h"
 #include "esp_adc/adc_oneshot.h"
+#include "esp_heap_caps.h"
 #include "lvgl.h"
+#include "others/snapshot/lv_snapshot.h"
 #include "board_config.h"
 #include "wifi_manager.h"
 #include "touch_manager.h"
@@ -227,7 +229,7 @@ static void on_tap(int x, int y, void *ctx) {
     if (!s_turn_running) {
         s_turn_running = true;
         ESP_LOGI(TAG, "Toc: inicia torn de veu");
-        if (xTaskCreate(voice_turn_task, "voice_touch", 8192, NULL, 4, NULL) != pdPASS) {
+        if (xTaskCreate(voice_turn_task, "voice_touch", 16384, NULL, 4, NULL) != pdPASS) {
             ESP_LOGE(TAG, "No s'ha pogut crear la tasca de veu");
             s_turn_running = false;
         }
@@ -345,12 +347,13 @@ esp_err_t display_manager_init(void) {
     lv_obj_set_style_border_width(wifi_box, 1, LV_PART_MAIN);
     lv_obj_set_style_border_color(wifi_box, lv_color_hex(0x2A3550), LV_PART_MAIN);
     lv_obj_set_style_radius(wifi_box, 8, LV_PART_MAIN);
+    lv_obj_set_style_pad_all(wifi_box, 0, LV_PART_MAIN);
     lv_obj_clear_flag(wifi_box, LV_OBJ_FLAG_SCROLLABLE);
-    static const int bar_h[4] = { 8, 14, 20, 26 };
+    static const int bar_h[4] = { 10, 16, 22, 28 };
     for (int i = 0; i < 4; i++) {
         s_wifi_bars[i] = lv_obj_create(wifi_box);
-        lv_obj_set_size(s_wifi_bars[i], 6, bar_h[i]);
-        lv_obj_set_pos(s_wifi_bars[i], 9 + i * 10, 38 - bar_h[i]);
+        lv_obj_set_size(s_wifi_bars[i], 7, bar_h[i]);
+        lv_obj_set_pos(s_wifi_bars[i], 8 + i * 11, 40 - bar_h[i]);
         lv_obj_set_style_bg_color(s_wifi_bars[i], lv_color_hex(0x2A3550), LV_PART_MAIN);
         lv_obj_set_style_bg_opa(s_wifi_bars[i], LV_OPA_COVER, LV_PART_MAIN);
         lv_obj_set_style_border_width(s_wifi_bars[i], 0, LV_PART_MAIN);
@@ -367,15 +370,17 @@ esp_err_t display_manager_init(void) {
     lv_obj_set_style_border_width(batt_box, 1, LV_PART_MAIN);
     lv_obj_set_style_border_color(batt_box, lv_color_hex(0x2A3550), LV_PART_MAIN);
     lv_obj_set_style_radius(batt_box, 8, LV_PART_MAIN);
+    lv_obj_set_style_pad_all(batt_box, 0, LV_PART_MAIN);
     lv_obj_clear_flag(batt_box, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_t *batt_outline = lv_obj_create(batt_box);
     lv_obj_set_size(batt_outline, 40, 16);
-    lv_obj_set_pos(batt_outline, 7, 4);
+    lv_obj_set_pos(batt_outline, 7, 6);
     lv_obj_set_style_bg_color(batt_outline, lv_color_hex(0x0B1026), LV_PART_MAIN);
     lv_obj_set_style_bg_opa(batt_outline, LV_OPA_COVER, LV_PART_MAIN);
     lv_obj_set_style_border_width(batt_outline, 1, LV_PART_MAIN);
     lv_obj_set_style_border_color(batt_outline, lv_color_hex(0x9AD1FF), LV_PART_MAIN);
     lv_obj_set_style_radius(batt_outline, 3, LV_PART_MAIN);
+    lv_obj_set_style_pad_all(batt_outline, 0, LV_PART_MAIN);
     lv_obj_clear_flag(batt_outline, LV_OBJ_FLAG_SCROLLABLE);
     s_batt_fill = lv_obj_create(batt_outline);
     lv_obj_set_size(s_batt_fill, 0, 12);
@@ -458,6 +463,7 @@ esp_err_t display_manager_init(void) {
     lv_obj_set_style_border_width(s_toast_box, 1, LV_PART_MAIN);
     lv_obj_set_style_border_color(s_toast_box, lv_color_hex(0x51FF8A), LV_PART_MAIN);
     lv_obj_set_style_radius(s_toast_box, 8, LV_PART_MAIN);
+    lv_obj_set_style_pad_all(s_toast_box, 0, LV_PART_MAIN);
     lv_obj_clear_flag(s_toast_box, LV_OBJ_FLAG_SCROLLABLE);
     s_toast_label = lv_label_create(s_toast_box);
     lv_obj_set_width(s_toast_label, 170);
@@ -551,6 +557,58 @@ void display_manager_show_toast(const char *text) {
     lv_obj_clear_flag(s_toast_box, LV_OBJ_FLAG_HIDDEN);
     s_toast_timer = lv_timer_create(toast_hide_cb, 4000, NULL);
     lvgl_port_unlock();
+}
+
+/* Render the active screen to a 24-bit BMP (debug: layout checks). */
+esp_err_t display_manager_capture_bmp(uint8_t **out, size_t *len) {
+    if (!s_inited || !out || !len) return ESP_ERR_INVALID_STATE;
+    if (!lvgl_port_lock(0)) return ESP_ERR_TIMEOUT;
+    lv_obj_t *scr = lv_screen_active();
+    /* LVGL's 64 KB pool cannot hold a full frame: allocate in PSRAM. */
+    uint8_t *pxbuf = heap_caps_malloc(DISPLAY_WIDTH * DISPLAY_HEIGHT * 2,
+                                      MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!pxbuf) { lvgl_port_unlock(); return ESP_ERR_NO_MEM; }
+    lv_draw_buf_t db;
+    lv_draw_buf_init(&db, DISPLAY_WIDTH, DISPLAY_HEIGHT, LV_COLOR_FORMAT_RGB565,
+                     DISPLAY_WIDTH * 2, pxbuf, DISPLAY_WIDTH * DISPLAY_HEIGHT * 2);
+    lv_result_t r = lv_snapshot_take_to_draw_buf(scr, LV_COLOR_FORMAT_RGB565, &db);
+    lvgl_port_unlock();
+    ESP_LOGI(TAG, "capture: take_to_draw_buf=%d", (int)r);
+    if (r != LV_RESULT_OK) { free(pxbuf); return ESP_FAIL; }
+    uint32_t w = DISPLAY_WIDTH, h = DISPLAY_HEIGHT;
+    uint32_t row_bytes = w * 3; /* divisible by 4 for w=240 */
+    uint32_t img_size = row_bytes * h;
+    uint8_t *bmp = heap_caps_malloc(54 + img_size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!bmp) { free(pxbuf); return ESP_ERR_NO_MEM; }
+    uint16_t *px = (uint16_t *)db.data;
+    /* BMP header (bottom-up, BGR). */
+    bmp[0] = 'B'; bmp[1] = 'M';
+    uint32_t file_size = 54 + img_size;
+    memcpy(bmp + 2, &file_size, 4);
+    uint32_t off = 54;
+    memcpy(bmp + 10, &off, 4);
+    uint32_t hdr_size = 40;
+    memcpy(bmp + 14, &hdr_size, 4);
+    memcpy(bmp + 18, &w, 4);
+    int32_t neg_h = -(int32_t)h; /* top-down */
+    memcpy(bmp + 22, &neg_h, 4);
+    uint16_t planes = 1, bpp = 24;
+    memcpy(bmp + 26, &planes, 2);
+    memcpy(bmp + 28, &bpp, 2);
+    memcpy(bmp + 34, &img_size, 4);
+    for (uint32_t y = 0; y < h; y++) {
+        uint8_t *row = bmp + 54 + y * row_bytes;
+        for (uint32_t x = 0; x < w; x++) {
+            uint16_t v = px[y * w + x];
+            row[x * 3 + 0] = (uint8_t)(((v & 0x1F) << 3) | ((v & 0x1F) >> 2)); /* B */
+            row[x * 3 + 1] = (uint8_t)(((v >> 5 & 0x3F) << 2) | ((v >> 5 & 0x3F) >> 4)); /* G */
+            row[x * 3 + 2] = (uint8_t)(((v >> 11 & 0x1F) << 3) | ((v >> 11 & 0x1F) >> 2)); /* R */
+        }
+    }
+    free(pxbuf);
+    *out = bmp;
+    *len = 54 + img_size;
+    return ESP_OK;
 }
 
 void display_manager_tick(void) {
