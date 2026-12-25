@@ -127,8 +127,8 @@ static esp_err_t post_json(const char *url, const char *body, http_event_handle_
         .event_handler = handler,
         .user_data = user_data,
         .timeout_ms = 120000,
-        .buffer_size_tx = 1024,
-        .buffer_size = 4096,
+        .buffer_size_tx = 4096,
+        .buffer_size = 16384,
     };
     if (is_https(url)) {
         /* Pinned chain: leaf + ZeroSSL + Sectigo R46 + USERTrust root
@@ -136,9 +136,9 @@ static esp_err_t post_json(const char *url, const char *body, http_event_handle_
          * first three; without the root the chain never verifies. */
         client_cfg.cert_pem = SERVER_CA_PEM;
         client_cfg.cert_len = SERVER_CA_LEN;
-        /* The serveria TLS terminator only accepts TLS 1.2 (TLS 1.3
-         * ClientHello is dropped). Force it or the handshake dies. */
-        client_cfg.tls_version = ESP_HTTP_CLIENT_TLS_VER_TLS_1_2;
+        /* TLS 1.2 was forced earlier (handshake failures at the time);
+         * the terminator now accepts 1.3, and 1.2 responses truncated
+         * at 64 KiB. Negotiate normally (prefers 1.3). */
     }
     ESP_LOGI(TAG, "heap lliure abans de POST: %u bytes", (unsigned)esp_get_free_heap_size());
     esp_http_client_handle_t client = esp_http_client_init(&client_cfg);
@@ -148,6 +148,7 @@ static esp_err_t post_json(const char *url, const char *body, http_event_handle_
     snprintf(auth, sizeof(auth), "Bearer %s", cfg.api_key);
     esp_http_client_set_header(client, "Authorization", auth);
     esp_http_client_set_header(client, "Content-Type", "application/json");
+    esp_http_client_set_header(client, "User-Agent", "ElBola/1.0");
     esp_http_client_set_post_field(client, body, strlen(body));
     ESP_LOGI(TAG, "POST %s (%d bytes)...", url, (int)strlen(body));
     esp_err_t err = esp_http_client_perform(client);
@@ -194,17 +195,24 @@ typedef struct {
 
 static esp_err_t grow_event_handler(esp_http_client_event_t *evt) {
     grow_buf_t *g = (grow_buf_t *)evt->user_data;
-    if (evt->event_id == HTTP_EVENT_ON_DATA && evt->data_len > 0) {
+    if (evt->event_id == HTTP_EVENT_ON_HEADER && evt->header_key && evt->header_value) {
+        ESP_LOGI(TAG, "hdr: %s: %s", evt->header_key, evt->header_value);
+    } else if (evt->event_id == HTTP_EVENT_ON_DATA && evt->data_len > 0) {
         if (g->len + evt->data_len > g->cap) {
             size_t ncap = g->cap ? g->cap * 2 : 8192;
             while (ncap < g->len + evt->data_len) ncap *= 2;
             uint8_t *nb = realloc(g->buf, ncap);
-            if (!nb) return ESP_ERR_NO_MEM;
+            if (!nb) { ESP_LOGW(TAG, "grow: realloc fallit a %u -> %u", (unsigned)g->len, (unsigned)ncap); return ESP_ERR_NO_MEM; }
             g->buf = nb;
             g->cap = ncap;
         }
         memcpy(g->buf + g->len, evt->data, evt->data_len);
         g->len += evt->data_len;
+        ESP_LOGI(TAG, "grow: + %d bytes (total %u)", evt->data_len, (unsigned)g->len);
+    } else if (evt->event_id == HTTP_EVENT_ON_FINISH) {
+        ESP_LOGI(TAG, "grow: FINISH total=%u", (unsigned)g->len);
+    } else if (evt->event_id == HTTP_EVENT_DISCONNECTED) {
+        ESP_LOGW(TAG, "grow: DISCONNECTED total=%u", (unsigned)g->len);
     }
     return ESP_OK;
 }
@@ -219,12 +227,19 @@ esp_err_t llm_tts(const char *text, const char *voice, uint8_t **wav_out, size_t
     cJSON_AddStringToObject(body, "input", text);
     cJSON_AddStringToObject(body, "voice", voice ? voice : cfg.tts_voice);
     cJSON_AddStringToObject(body, "response_format", "wav");
+    /* OmniVoice diffusion steps: default is slow (~1 s first byte); 8 steps
+     * cuts synthesis ~3x with acceptable quality for voice replies. */
+    cJSON_AddNumberToObject(body, "num_step", 8);
     char *json = cJSON_PrintUnformatted(body);
     cJSON_Delete(body);
     grow_buf_t g = {0};
     esp_err_t err = post_json(url, json, grow_event_handler, &g);
     free(json);
-    if (err != ESP_OK) { free(g.buf); return err; }
+    ESP_LOGI(TAG, "tts: rebuts %u bytes (err=%s)", (unsigned)g.len, esp_err_to_name(err));
+    if (err != ESP_OK) {
+        if (g.buf && g.len > 0) ESP_LOGW(TAG, "tts error body: %.*s", (int)(g.len < 300 ? g.len : 300), (char *)g.buf);
+        free(g.buf); return err;
+    }
     *wav_out = g.buf;
     *wav_len = g.len;
     return ESP_OK;

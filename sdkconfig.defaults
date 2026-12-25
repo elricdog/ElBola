@@ -9,10 +9,14 @@ CONFIG_SPIRAM_MODE_OCT=y
 CONFIG_SPIRAM_SPEED_80M=y
 CONFIG_SPIRAM_USE_MALLOC=y
 CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=4096
-CONFIG_SPIRAM_MALLOC_RESERVE_INTERNAL=16384
+/* Reserve a bigger internal pool for task stacks / DMA so xTaskCreate does
+ * not fail when the general heap fragments (voice-turn task). */
+CONFIG_SPIRAM_MALLOC_RESERVE_INTERNAL=49152
+/* Prefer PSRAM for WiFi + lwIP buffers: frees tens of KB of internal RAM. */
+CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
 # RAM interna escassa (WiFi+pantalla): buffers reduïts, suficients per a un servidor web
 CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=8
-CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM=8
+CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM=16
 CONFIG_ESP_WIFI_STATIC_TX_BUFFER_NUM=8
 CONFIG_ESP_WIFI_CACHE_TX_BUFFER_NUM=16
 CONFIG_ESP_WIFI_DYNAMIC_TX_BUFFER_NUM=4
@@ -21,10 +25,10 @@ CONFIG_ESP32S3_DEFAULT_CPU_FREQ_MHZ_240=y
 CONFIG_LOG_DEFAULT_LEVEL_INFO=y
 CONFIG_LOG_MAXIMUM_LEVEL_DEBUG=y
 CONFIG_ESP_HTTP_SERVER_ENABLE=y
-/* Input record buffer: 4096 is too small for serveria's ~4.7 KB
- * certificate-chain record; 16384 fails to allocate with WiFi+LVGL+audio
- * resident. 8192 fits both. */
-CONFIG_MBEDTLS_SSL_IN_CONTENT_LEN=8192
+/* Input record buffer: the server sends 16 KiB TLS records; anything
+ * below 16384 makes mbedtls reject them (INVALID_RECORD) and large
+ * responses (TTS) truncate at ~64 KiB. Allocated in PSRAM. */
+CONFIG_MBEDTLS_SSL_IN_CONTENT_LEN=16384
 /* mbedtls buffers (TLS records, x509 verify) go to PSRAM: internal DRAM
  * is too fragmented once WiFi + LVGL + audio + session copies run. */
 CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC=y

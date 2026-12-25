@@ -16,6 +16,8 @@ static uint32_t s_tap_count = 0;
 static i2c_master_dev_handle_t s_dev = NULL;
 static touch_tap_cb_t s_tap_cb = NULL;
 static void *s_tap_ctx = NULL;
+static touch_swipe_cb_t s_swipe_cb = NULL;
+static void *s_swipe_ctx = NULL;
 
 static esp_err_t cst_read_reg(uint8_t reg, uint8_t *buf, size_t len) {
     return i2c_master_transmit_receive(s_dev, &reg, 1, buf, len, pdMS_TO_TICKS(100));
@@ -26,26 +28,40 @@ static void touch_poll_task(void *arg) {
     bool pressed = false;
     int64_t press_start = 0;
     int tap_x = 0, tap_y = 0;
+    int last_x = 0, last_y = 0;
     while (1) {
         uint8_t points = 0;
         if (cst_read_reg(0x02, &points, 1) == ESP_OK) {
-            if (points > 0 && !pressed) {
-                pressed = true;
-                press_start = esp_timer_get_time() / 1000;
+            if (points > 0) {
                 /* Touch data is only valid while pressed: read now. */
                 uint8_t xy[4] = {0};
                 if (cst_read_reg(0x03, xy, sizeof(xy)) == ESP_OK) {
-                    tap_x = ((xy[0] & 0x0F) << 8) | xy[1];
-                    tap_y = ((xy[2] & 0x0F) << 8) | xy[3];
+                    last_x = ((xy[0] & 0x0F) << 8) | xy[1];
+                    last_y = ((xy[2] & 0x0F) << 8) | xy[3];
                 }
-            } else if (points == 0 && pressed) {
+                if (!pressed) {
+                    pressed = true;
+                    press_start = esp_timer_get_time() / 1000;
+                    tap_x = last_x;
+                    tap_y = last_y;
+                }
+            } else if (pressed) {
                 pressed = false;
                 int64_t dur = esp_timer_get_time() / 1000 - press_start;
-                if (dur < 500) { /* short tap */
+                int dx = last_x - tap_x, dy = last_y - tap_y;
+                int adx = dx < 0 ? -dx : dx, ady = dy < 0 ? -dy : dy;
+                int move = adx > ady ? adx : ady;
+                if (move >= 50 && ((ady >= 50 && ady > adx) || (adx >= 50 && adx > ady))) {
+                    /* Swipe: deliberate displacement on the dominant axis.
+                     * Never also reported as a tap. */
+                    ESP_LOGI(TAG, "Swipe (%d,%d) en %u ms", dx, dy, (unsigned)dur);
+                    if (s_swipe_cb) s_swipe_cb(dx, dy, s_swipe_ctx);
+                } else if (dur < 600 && move < 50) { /* short tap (jitter tolerant) */
                     s_tap_count++;
                     ESP_LOGI(TAG, "Toc detectat (%u ms) a (%d,%d)", (unsigned)dur, tap_x, tap_y);
                     if (s_tap_cb) s_tap_cb(tap_x, tap_y, s_tap_ctx);
                 }
+                /* Long press without movement: ignored. */
             }
         }
         vTaskDelay(pdMS_TO_TICKS(25));
@@ -105,4 +121,8 @@ uint32_t touch_manager_tap_count(void) { return s_tap_count; }
 void touch_manager_set_tap_cb(touch_tap_cb_t cb, void *ctx) {
     s_tap_cb = cb;
     s_tap_ctx = ctx;
+}
+void touch_manager_set_swipe_cb(touch_swipe_cb_t cb, void *ctx) {
+    s_swipe_cb = cb;
+    s_swipe_ctx = ctx;
 }

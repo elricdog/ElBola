@@ -11,6 +11,7 @@
 esp_err_t audio_manager_init(void);
 bool audio_manager_is_ready(void);
 bool audio_manager_is_speaking(void);
+bool audio_manager_is_recording(void);
 int audio_manager_mic_level(void);
 
 /* Plays a WAV buffer (any PCM rate/channels; resampled to 24 kHz mono).

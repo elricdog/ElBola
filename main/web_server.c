@@ -19,6 +19,9 @@
 #include "mcp_server.h"
 #include "plugin_manager.h"
 #include "ota_manager.h"
+#include "sd_manager.h"
+#include "esp_spiffs.h"
+#include "esp_vfs_fat.h"
 #include "audio_manager.h"
 #include "display_manager.h"
 #include "sd_manager.h"
@@ -69,33 +72,101 @@ static esp_err_t handle_device_info(httpd_req_t *req) {
     esp_read_mac(mac, ESP_MAC_WIFI_STA);
     char ip[16];
     wifi_manager_get_ip(ip, sizeof(ip));
-    char buf[1024];
-    snprintf(buf, sizeof(buf),
-        "{\"chip\":\"esp32s3\",\"cores\":%d,\"revision\":\"%d.%d\","
-        "\"mac\":\"%02X:%02X:%02X:%02X:%02X:%02X\","
-        "\"psram_bytes\":%u,\"free_heap\":%u,\"min_free_heap\":%u,"
-        "\"uptime_s\":%lld,\"firmware\":\"elbola 0.2.0\","
-        "\"wifi_mode\":%d,\"wifi_connected\":%s,\"wifi_ip\":\"%s\",\"wifi_rssi\":%d}",
-        chip.cores, chip.revision / 100, chip.revision % 100,
-        mac[0], mac[1], mac[2], mac[3], mac[4], mac[5],
-        (unsigned)esp_psram_get_size(), (unsigned)esp_get_free_heap_size(),
-        (unsigned)esp_get_minimum_free_heap_size(),
-        (long long)(esp_timer_get_time() / 1000000LL),
-        (int)wifi_manager_get_mode(), wifi_manager_is_connected() ? "true" : "false",
-        ip, wifi_manager_get_rssi());
-    return send_json(req, buf);
+    char ssid[64] = "";
+    wifi_manager_get_sta_ssid(ssid, sizeof(ssid));
+
+    cJSON *root = cJSON_CreateObject();
+    cJSON_AddStringToObject(root, "chip", "esp32s3");
+    cJSON_AddNumberToObject(root, "cores", chip.cores);
+    char rev[8];
+    snprintf(rev, sizeof(rev), "%d.%d", chip.revision / 100, chip.revision % 100);
+    cJSON_AddStringToObject(root, "revision", rev);
+    char macstr[18];
+    snprintf(macstr, sizeof(macstr), "%02X:%02X:%02X:%02X:%02X:%02X",
+             mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+    cJSON_AddStringToObject(root, "mac", macstr);
+    cJSON_AddStringToObject(root, "firmware", "elbola 0.2.0");
+    cJSON_AddNumberToObject(root, "uptime_s", (double)(esp_timer_get_time() / 1000000LL));
+    cJSON_AddNumberToObject(root, "wifi_mode", wifi_manager_get_mode());
+    cJSON_AddBoolToObject(root, "wifi_connected", wifi_manager_is_connected());
+    cJSON_AddStringToObject(root, "wifi_ip", ip);
+    cJSON_AddStringToObject(root, "wifi_ssid", ssid);
+    cJSON_AddNumberToObject(root, "wifi_rssi", wifi_manager_get_rssi());
+
+    /* RAM: internal DRAM (used/total) and PSRAM (used/total). */
+    size_t ram_total = heap_caps_get_total_size(MALLOC_CAP_INTERNAL);
+    size_t ram_free = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
+    size_t psram_total = esp_psram_get_size();
+    size_t psram_free = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
+    cJSON_AddNumberToObject(root, "ram_total", (double)ram_total);
+    cJSON_AddNumberToObject(root, "ram_free", (double)ram_free);
+    cJSON_AddNumberToObject(root, "psram_bytes", (double)psram_total);
+    cJSON_AddNumberToObject(root, "psram_free", (double)psram_free);
+    cJSON_AddNumberToObject(root, "free_heap", (double)esp_get_free_heap_size());
+    cJSON_AddNumberToObject(root, "min_free_heap", (double)esp_get_minimum_free_heap_size());
+
+    /* Sessions stored on the device. */
+    char *slist = malloc(8192);
+    if (slist && session_store_list_json(slist, 8192) == ESP_OK) {
+        cJSON *arr = cJSON_Parse(slist);
+        if (cJSON_IsArray(arr)) cJSON_AddNumberToObject(root, "sessions", cJSON_GetArraySize(arr));
+        cJSON_Delete(arr);
+    }
+    free(slist);
+
+    /* Disk: SD card when mounted, otherwise the webdata SPIFFS partition. */
+    size_t disk_total = 0, disk_free = 0;
+    const char *disk_name = "webdata";
+    if (sd_manager_is_mounted()) {
+        uint64_t total = 0, free_b = 0;
+        if (esp_vfs_fat_info(SD_MOUNT_POINT, &total, &free_b) == ESP_OK) {
+            disk_total = (size_t)total;
+            disk_free = (size_t)free_b;
+            disk_name = "sd";
+        }
+    }
+    if (disk_total == 0) {
+        size_t total = 0, used = 0;
+        if (esp_spiffs_info("webdata", &total, &used) == ESP_OK) {
+            disk_total = total;
+            disk_free = total - used;
+        }
+    }
+    cJSON_AddStringToObject(root, "disk_name", disk_name);
+    cJSON_AddNumberToObject(root, "disk_total", (double)disk_total);
+    cJSON_AddNumberToObject(root, "disk_free", (double)disk_free);
+
+    char *json = cJSON_PrintUnformatted(root);
+    cJSON_Delete(root);
+    esp_err_t err = json ? send_json(req, json) : httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Sense memòria");
+    free(json);
+    return err;
+}
+
+/* JSON-escaped string value (malloc'd; caller frees). */
+static char *json_str(const char *s) {
+    cJSON *o = cJSON_CreateString(s ? s : "");
+    char *out = o ? cJSON_PrintUnformatted(o) : NULL;
+    if (o) cJSON_Delete(o);
+    return out;
 }
 
 static esp_err_t handle_config_get(httpd_req_t *req) {
     elbola_config_t cfg;
     config_store_get(&cfg);
-    char buf[1024];
+    char *name = json_str(cfg.bot_name);
+    char *ctx = json_str(cfg.system_context);
+    char buf[1536];
     snprintf(buf, sizeof(buf),
         "{\"wifi_ssid\":\"%s\",\"endpoint_url\":\"%s\",\"llm_model\":\"%s\","
         "\"stt_model\":\"%s\",\"stt_language\":\"%s\",\"tts_voice\":\"%s\","
+        "\"bot_name\":%s,\"system_context\":%s,"
         "\"api_key_set\":%s}",
         cfg.wifi_ssid, cfg.endpoint_url, cfg.llm_model, cfg.stt_model, cfg.stt_language,
-        cfg.tts_voice, cfg.api_key[0] ? "true" : "false");
+        cfg.tts_voice, name ? name : "\"\"", ctx ? ctx : "\"\"",
+        cfg.api_key[0] ? "true" : "false");
+    free(name);
+    free(ctx);
     return send_json(req, buf);
 }
 
@@ -120,6 +191,8 @@ static esp_err_t handle_config_post(httpd_req_t *req) {
     GET_STR(stt_model, "stt_model");
     GET_STR(stt_language, "stt_language");
     GET_STR(tts_voice, "tts_voice");
+    GET_STR(bot_name, "bot_name");
+    GET_STR(system_context, "system_context");
     #undef GET_STR
     cJSON_Delete(root);
     esp_err_t err = config_store_set(&cfg);
@@ -276,6 +349,30 @@ static esp_err_t handle_session_delete(httpd_req_t *req) {
     return send_json(req, "{\"ok\":true}");
 }
 
+static esp_err_t handle_session_update(httpd_req_t *req) {
+    char body[512];
+    int len = httpd_req_recv(req, body, sizeof(body) - 1);
+    if (len <= 0) return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Cos buit");
+    body[len] = '\0';
+    cJSON *root = cJSON_Parse(body);
+    cJSON *id = root ? cJSON_GetObjectItem(root, "id") : NULL;
+    cJSON *title = root ? cJSON_GetObjectItem(root, "title") : NULL;
+    if (!cJSON_IsString(id) || !id->valuestring || !*id->valuestring ||
+        !cJSON_IsString(title) || !title->valuestring) {
+        if (root) cJSON_Delete(root);
+        return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Falten id o title");
+    }
+    char id_copy[24];
+    char title_copy[80];
+    strncpy(id_copy, id->valuestring, sizeof(id_copy) - 1);
+    strncpy(title_copy, title->valuestring, sizeof(title_copy) - 1);
+    cJSON_Delete(root);
+    esp_err_t err = session_store_set_title(id_copy, title_copy);
+    if (err == ESP_ERR_NOT_FOUND) return httpd_resp_send_err(req, HTTPD_404_NOT_FOUND, "Sessió no trobada");
+    if (err != ESP_OK) return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "No s'ha pogut actualitzar");
+    return send_json(req, "{\"ok\":true}");
+}
+
 typedef struct {
     httpd_req_t *req;
     char session_id[24];
@@ -418,6 +515,88 @@ static esp_err_t handle_audio_status(httpd_req_t *req) {
     return send_json(req, buf);
 }
 
+static esp_err_t handle_state(httpd_req_t *req) {
+    char buf[192];
+    snprintf(buf, sizeof(buf),
+             "{\"turn_running\":%s,\"recording\":%s,\"speaking\":%s}",
+             display_manager_turn_running() ? "true" : "false",
+             audio_manager_is_recording() ? "true" : "false",
+             audio_manager_is_speaking() ? "true" : "false");
+    return send_json(req, buf);
+}
+
+/* Test hook: inject a tap at (x,y) through the exact same path as the
+ * CST816D callback, so the touch/voice flow can be verified from a PC. */
+static esp_err_t handle_touch_tap(httpd_req_t *req) {
+    char body[128];
+    int len = httpd_req_recv(req, body, sizeof(body) - 1);
+    int x = 120, y = 120;
+    if (len > 0) {
+        body[len] = '\0';
+        cJSON *root = cJSON_Parse(body);
+        if (root) {
+            cJSON *jx = cJSON_GetObjectItem(root, "x");
+            cJSON *jy = cJSON_GetObjectItem(root, "y");
+            if (cJSON_IsNumber(jx)) x = jx->valueint;
+            if (cJSON_IsNumber(jy)) y = jy->valueint;
+            cJSON_Delete(root);
+        }
+    }
+    ESP_LOGI(TAG, "Simulated tap (%d,%d)", x, y);
+    display_manager_simulate_tap(x, y);
+    return send_json(req, "{\"ok\":true}");
+}
+
+/* Test hook: run the sentence-pipelined LLM+TTS for a given text without
+ * recording/STT, to verify the pipeline from a PC. */
+static esp_err_t handle_voice_pipeline(httpd_req_t *req) {
+    char body[1024];
+    int len = httpd_req_recv(req, body, sizeof(body) - 1);
+    if (len <= 0) return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Cos buit");
+    body[len] = '\0';
+    cJSON *root = cJSON_Parse(body);
+    cJSON *jt = root ? cJSON_GetObjectItem(root, "text") : NULL;
+    if (!cJSON_IsString(jt)) { if (root) cJSON_Delete(root); return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Falta text"); }
+    char text[1024];
+    strncpy(text, jt->valuestring, sizeof(text) - 1);
+    text[sizeof(text) - 1] = '\0';
+    cJSON_Delete(root);
+    char *reply = NULL;
+    char sess[24] = {0};
+    esp_err_t err = voice_turn_pipeline(text, "veu", sess, sizeof(sess), &reply);
+    if (err != ESP_OK) return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Pipeline fallit");
+    char buf[4200];
+    snprintf(buf, sizeof(buf), "{\"ok\":true,\"session\":\"%s\",\"reply\":\"", sess);
+    size_t bl = strlen(buf);
+    for (char *p = reply; *p && bl < sizeof(buf) - 8; p++) {
+        if (*p == '"' || *p == '\\') buf[bl++] = '\\';
+        buf[bl++] = *p;
+    }
+    free(reply);
+    snprintf(buf + bl, sizeof(buf) - bl, "\"}");
+    return send_json(req, buf);
+}
+
+static esp_err_t handle_touch_swipe(httpd_req_t *req) {
+    char body[128];
+    int len = httpd_req_recv(req, body, sizeof(body) - 1);
+    int dx = 0, dy = -60;
+    if (len > 0) {
+        body[len] = '\0';
+        cJSON *root = cJSON_Parse(body);
+        if (root) {
+            cJSON *jdx = cJSON_GetObjectItem(root, "dx");
+            cJSON *jdy = cJSON_GetObjectItem(root, "dy");
+            if (cJSON_IsNumber(jdx)) dx = jdx->valueint;
+            if (cJSON_IsNumber(jdy)) dy = jdy->valueint;
+            cJSON_Delete(root);
+        }
+    }
+    ESP_LOGI(TAG, "Simulated swipe (%d,%d)", dx, dy);
+    display_manager_simulate_swipe(dx, dy);
+    return send_json(req, "{\"ok\":true}");
+}
+
 static esp_err_t handle_audio_aec(httpd_req_t *req) {
     char body[128];
     int len = httpd_req_recv(req, body, sizeof(body) - 1);
@@ -465,13 +644,18 @@ static esp_err_t handle_voice_speak(httpd_req_t *req) {
     cJSON_Delete(root);
     uint8_t *wav = NULL;
     size_t wav_len = 0;
-    if (llm_tts(text_copy, NULL, &wav, &wav_len) != ESP_OK)
+    display_manager_set_phase("RX");
+    if (llm_tts(text_copy, NULL, &wav, &wav_len) != ESP_OK) {
+        display_manager_set_phase("IDLE");
         return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "TTS fallit");
+    }
     display_manager_set_face(FACE_SPEAKING);
     display_manager_set_text(text_copy);
+    display_manager_set_phase("TTS");
     esp_err_t err = audio_manager_play_wav(wav, wav_len);
     free(wav);
     display_manager_set_face(FACE_IDLE);
+    display_manager_set_phase("IDLE");
     if (err != ESP_OK) return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Reproducció fallida");
     return send_json(req, "{\"ok\":true,\"played\":true}");
 }
@@ -484,12 +668,15 @@ static void play_async_task(void *arg) {
     play_async_arg_t *a = (play_async_arg_t *)arg;
     uint8_t *wav = NULL;
     size_t wav_len = 0;
+    display_manager_set_phase("RX");
     if (llm_tts(a->text, NULL, &wav, &wav_len) == ESP_OK) {
         display_manager_set_face(FACE_SPEAKING);
+        display_manager_set_phase("TTS");
         audio_manager_play_wav(wav, wav_len);
         free(wav);
         display_manager_set_face(FACE_IDLE);
     }
+    display_manager_set_phase("IDLE");
     free(a);
     vTaskDelete(NULL);
 }
@@ -865,6 +1052,7 @@ esp_err_t web_server_start(void) {
         { .uri = "/api/sessions", .method = HTTP_POST, .handler = handle_sessions_create },
         { .uri = "/api/sessions/*", .method = HTTP_GET, .handler = handle_session_get },
         { .uri = "/api/sessions/*", .method = HTTP_DELETE, .handler = handle_session_delete },
+        { .uri = "/api/sessions/update", .method = HTTP_POST, .handler = handle_session_update },
         { .uri = "/api/chat", .method = HTTP_POST, .handler = handle_chat },
         { .uri = "/api/tts", .method = HTTP_POST, .handler = handle_tts },
         { .uri = "/api/stt", .method = HTTP_POST, .handler = handle_stt },
@@ -884,6 +1072,10 @@ esp_err_t web_server_start(void) {
         { .uri = "/api/ota/update", .method = HTTP_POST, .handler = handle_ota_update },
         { .uri = "/api/sd/status", .method = HTTP_GET, .handler = handle_sd_status },
         { .uri = "/api/touch/status", .method = HTTP_GET, .handler = handle_touch_status },
+        { .uri = "/api/state", .method = HTTP_GET, .handler = handle_state },
+        { .uri = "/api/touch/tap", .method = HTTP_POST, .handler = handle_touch_tap },
+        { .uri = "/api/touch/swipe", .method = HTTP_POST, .handler = handle_touch_swipe },
+        { .uri = "/api/voice/pipeline", .method = HTTP_POST, .handler = handle_voice_pipeline },
         { .uri = "/api/audio/status", .method = HTTP_GET, .handler = handle_audio_status },
         { .uri = "/api/audio/aec", .method = HTTP_POST, .handler = handle_audio_aec },
         { .uri = "/api/display/screenshot", .method = HTTP_GET, .handler = handle_display_screenshot },

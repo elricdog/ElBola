@@ -69,7 +69,7 @@ esp_err_t audio_manager_init(void) {
 
     i2s_chan_config_t chan_cfg = {
         .id = I2S_NUM_0, .role = I2S_ROLE_MASTER,
-        .dma_desc_num = 4, .dma_frame_num = 120,
+        .dma_desc_num = 8, .dma_frame_num = 256, /* ~85 ms of buffering */
         .auto_clear_after_cb = true, .auto_clear_before_cb = false, .intr_priority = 0,
     };
     err = i2s_new_channel(&chan_cfg, &s_tx, &s_rx);
@@ -141,8 +141,11 @@ esp_err_t audio_manager_init(void) {
 
 bool audio_manager_is_ready(void) { return s_ready; }
 bool audio_manager_is_speaking(void) { return s_speaking; }
+bool audio_manager_is_recording(void) { return s_recording_active; }
 int audio_manager_mic_level(void) { return s_mic_level; }
 void audio_manager_stop_playback(void) { s_stop = true; }
+
+static int16_t aec_cancel(int16_t mic, int16_t ref); /* defined below */
 
 typedef struct {
     uint16_t format, channels, bits;
@@ -221,21 +224,45 @@ esp_err_t audio_manager_play_wav(const uint8_t *wav, size_t len) {
     audio_i2s_enable();
     gpio_set_level(AUDIO_CODEC_PA_PIN, 1);
     ESP_LOGI(TAG, "play: %u mostres (%.1f s)", (unsigned)samples, samples / 24000.0);
-    const size_t chunk = 480; /* 20 ms mono samples */
+    /* Pre-roll silence (~150 ms): the codec/PA needs a moment to settle,
+     * otherwise the first syllables of every clip are lost. Written in small
+     * chunks: a big stack array would overflow the speaker task (8 KB). */
+    {
+        int16_t pre[960 * 2] = {0};
+        for (int i = 0; i < 7; i++) esp_codec_dev_write(s_dev, pre, sizeof(pre));
+    }
+    const size_t chunk = 960; /* 40 ms mono samples */
     int16_t mic_buf[480]; /* stereo frames */
     int loud_streak = 0;
     for (size_t off = 0; off < samples && !s_stop; off += chunk) {
         size_t n = samples - off < chunk ? samples - off : chunk;
         if (esp_codec_dev_write(s_dev, pcm + off * 2, (int)(n * 2 * sizeof(int16_t))) != ESP_CODEC_DEV_OK) break;
         /* Barge-in: sample the mic while speaking; sustained loud energy stops us.
-         * Skip while a recording owns the RX channel (echo tests). */
-        if (!s_recording_active && esp_codec_dev_read(s_dev, mic_buf, sizeof(mic_buf)) == ESP_CODEC_DEV_OK) {
-            int16_t left[240];
-            for (int i = 0; i < 240; i++) left[i] = mic_buf[i * 2];
+         * Skip while a recording owns the RX channel (echo tests). The
+         * mic sample goes through the echo canceller (DAC reference in
+         * the right channel) so the speaker's own echo does not trip it.
+         * Grace period: the AEC needs ~500 ms to converge at play start.
+         * Non-blocking read: never stall the write loop (underruns). */
+        size_t bytes_read = 0;
+        if (off >= 1200 && !s_recording_active &&
+            i2s_channel_read(s_rx, mic_buf, sizeof(mic_buf), &bytes_read, pdMS_TO_TICKS(5)) == ESP_OK &&
+            bytes_read == sizeof(mic_buf)) {
+            int16_t left[240], ref[240];
+            for (int i = 0; i < 240; i++) {
+                ref[i] = mic_buf[i * 2 + 1];
+                left[i] = aec_cancel(mic_buf[i * 2], ref[i]);
+            }
             int lvl = rms_of(left, 240);
+            int ref_lvl = rms_of(ref, 240);
             s_mic_level = lvl;
-            if (lvl > 1500) {
-                if (++loud_streak >= 3) { ESP_LOGI(TAG, "Barge-in: aturada de reproducció"); s_stop = true; }
+            /* Only real speech trips barge-in: mic clearly above the DAC
+             * reference AND not saturated (a saturated residual is echo /
+             * clipping, never a user interrupting). */
+            if (lvl > 5000 && lvl < 24000 && lvl > 3 * ref_lvl) {
+                if (++loud_streak >= 15) {
+                    ESP_LOGI(TAG, "Barge-in: aturada (lvl=%d ref=%d)", (int)lvl, (int)ref_lvl);
+                    s_stop = true;
+                }
             } else {
                 loud_streak = 0;
             }
@@ -251,29 +278,45 @@ esp_err_t audio_manager_play_wav(const uint8_t *wav, size_t len) {
 static void put_u32le(uint8_t *p, uint32_t v) { p[0] = v; p[1] = v >> 8; p[2] = v >> 16; p[3] = v >> 24; }
 static void put_u16le(uint8_t *p, uint16_t v) { p[0] = v; p[1] = v >> 8; }
 
-/* Adaptive echo canceller: NLMS FIR (256 taps ~10.7 ms at 24 kHz) fed
- * with the DAC reference (right channel). Weights persist across calls
- * so convergence survives between turns. When the reference is silent
- * the canceller is transparent (output = mic). */
+/* Adaptive echo canceller: NLMS FIR (256 taps) fed with the DAC
+ * reference (right channel), preceded by a fixed delay line that covers
+ * the real acoustic+I2S latency (~85 ms DMA + codec). Without the delay
+ * line the FIR cannot model the echo path and diverges (saturated
+ * output), which made barge-in cut playback on its own echo. Weights
+ * persist across calls; with a silent reference the output = mic. */
 #define AEC_TAPS 256
+#define AEC_DELAY 2048 /* samples (~85 ms at 24 kHz) */
+#define AEC_RING (AEC_DELAY + AEC_TAPS)
 static float s_aec_w[AEC_TAPS];
-static float s_aec_ref[AEC_TAPS]; /* ring buffer, newest at index 0 */
-static float s_aec_power = 0.0f;  /* sum of ref^2 over the window */
+static int16_t s_aec_ring[AEC_RING];
+static int s_aec_head = 0;       /* next write position in the ring */
+static float s_aec_power = 0.0f; /* sum of ref^2 over the tapped window */
 
 static int16_t aec_cancel(int16_t mic, int16_t ref) {
-    /* Shift reference history. */
-    memmove(&s_aec_ref[1], &s_aec_ref[0], (AEC_TAPS - 1) * sizeof(float));
-    float old = s_aec_ref[AEC_TAPS - 1];
-    s_aec_ref[0] = (float)ref;
-    s_aec_power += (float)ref * (float)ref - old * old;
+    /* Before overwriting ring[head]: it still holds the sample leaving
+     * the tap window (head-RING == head-DELAY-TAPS), and ring[in_idx]
+     * holds the sample entering it. Update power first, then write. */
+    int in_idx = (s_aec_head - AEC_DELAY + AEC_RING) % AEC_RING;
+    float in_v = s_aec_ring[in_idx], out_v = s_aec_ring[s_aec_head];
+    s_aec_power += in_v * in_v - out_v * out_v;
     if (s_aec_power < 0.0f) s_aec_power = 0.0f;
+    s_aec_ring[s_aec_head] = ref;
     float y = 0.0f;
-    for (int k = 0; k < AEC_TAPS; k++) y += s_aec_w[k] * s_aec_ref[k];
+    int idx = in_idx;
+    for (int k = 0; k < AEC_TAPS; k++) {
+        y += s_aec_w[k] * (float)s_aec_ring[idx];
+        if (--idx < 0) idx += AEC_RING;
+    }
     float e = (float)mic - y;
     if (s_aec_power > 100.0f) { /* adapt only when reference is present */
         float mu = 0.2f / (s_aec_power + 10.0f);
-        for (int k = 0; k < AEC_TAPS; k++) s_aec_w[k] += mu * e * s_aec_ref[k];
+        idx = in_idx;
+        for (int k = 0; k < AEC_TAPS; k++) {
+            s_aec_w[k] += mu * e * (float)s_aec_ring[idx];
+            if (--idx < 0) idx += AEC_RING;
+        }
     }
+    s_aec_head = (s_aec_head + 1) % AEC_RING;
     if (e > 32767.0f) e = 32767.0f;
     if (e < -32768.0f) e = -32768.0f;
     return (int16_t)e;
@@ -313,6 +356,10 @@ esp_err_t audio_manager_record_wav(uint8_t **wav_out, size_t *wav_len, uint32_t 
     bool speech_seen = false;
     int silence_chunks = 0;
     int max_rms = 0, max_left = 0, max_right = 0;
+    /* Adaptive VAD: measure the room noise floor before speech and derive
+     * thresholds from it (absolute RMS 300 never fires in a noisy room). */
+    float noise = 0.0f;
+    bool noise_init = false;
     while (got + chunk <= max_frames && !s_stop && !s_cancel) {
         size_t bytes_read = 0;
         esp_err_t rr = i2s_channel_read(s_rx, raw, chunk * 2 * sizeof(int16_t),
@@ -331,11 +378,20 @@ esp_err_t audio_manager_record_wav(uint8_t **wav_out, size_t *wav_len, uint32_t 
         if (lvl > max_rms) max_rms = lvl;
         s_mic_level = lvl;
         got += chunk;
-        if (lvl > 300) { speech_seen = true; silence_chunks = 0; }
-        else if (early_stop && speech_seen && ++silence_chunks >= 60) break; /* 1200 ms de silenci */
+        if (!speech_seen) { /* track the noise floor until speech starts */
+            if (!noise_init) { noise = (float)lvl; noise_init = true; }
+            else noise = noise * 0.9f + lvl * 0.1f;
+        }
+        int speech_th = (int)(noise * 2.5f);
+        if (speech_th < 600) speech_th = 600;
+        int silence_th = (int)(noise * 1.6f);
+        if (silence_th < 350) silence_th = 350;
+        if (lvl > speech_th) { speech_seen = true; silence_chunks = 0; }
+        else if (early_stop && speech_seen && lvl < silence_th && ++silence_chunks >= 35)
+            break; /* 700 ms de silenci per sota del soroll de fons: fi de la parla */
     }
-    ESP_LOGI(TAG, "record: max_rms=%d max_left=%d max_right=%d aec_power=%.1f",
-             max_rms, max_left, max_right, (double)s_aec_power);
+    ESP_LOGI(TAG, "record: max_rms=%d soroll=%.0f speech_seen=%d aec_power=%.1f",
+             max_rms, (double)noise, (int)speech_seen, (double)s_aec_power);
     audio_i2s_disable();
     s_recording_active = false;
     free(raw);

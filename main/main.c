@@ -1,5 +1,6 @@
 #include <stdio.h>
 #include <string.h>
+#include "esp_random.h"
 #include "esp_log.h"
 #include "esp_err.h"
 #include "esp_ota_ops.h"
@@ -15,8 +16,44 @@
 #include "sd_manager.h"
 #include "touch_manager.h"
 #include "button_manager.h"
+#include "llm_client.h"
 
 static const char *TAG = "elbola";
+
+/* Boot greeting: a short Catalan self-introduction, different each time. */
+static void greet_task(void *arg) {
+    (void)arg;
+    static const char *greetings[] = {
+        "Hola! Soc en ElBola, el teu assistent de veu.",
+        "Bon dia! Soc en ElBola, a punt per ajudar-te.",
+        "Hola, soc en ElBola. Què fem?",
+        "Soc en ElBola i estic llest per treballar amb tu.",
+        "Hola! En ElBola al comandament.",
+        "Endavant! Soc en ElBola, digues el que necessites.",
+        "Aquí estic: soc en ElBola, el teu company digital.",
+        "Hola! Preparat per escoltar-te. Soc en ElBola.",
+    };
+    /* Wait for WiFi so the TTS endpoint is reachable (up to 30 s). */
+    for (int i = 0; i < 60 && !wifi_manager_is_connected(); i++)
+        vTaskDelay(pdMS_TO_TICKS(500));
+    const char *phrase = greetings[esp_random() % (sizeof(greetings) / sizeof(greetings[0]))];
+    ESP_LOGI(TAG, "Salutació: %s", phrase);
+    display_manager_set_text(phrase);
+    display_manager_set_face(FACE_HAPPY);
+    uint8_t *wav = NULL;
+    size_t wav_len = 0;
+    display_manager_set_phase("RX");
+    if (llm_tts(phrase, NULL, &wav, &wav_len) == ESP_OK && wav) {
+        display_manager_set_phase("TTS");
+        audio_manager_play_wav(wav, wav_len);
+        free(wav);
+    } else {
+        ESP_LOGW(TAG, "Salutació sense àudio (TTS no disponible)");
+    }
+    display_manager_set_face(FACE_IDLE);
+    display_manager_set_phase("IDLE");
+    vTaskDelete(NULL);
+}
 
 /* Serial provisioning fallback (useful when the PC has no WiFi to join the AP).
  * Commands: "wifi <ssid> <pass>", "help". */
@@ -86,6 +123,11 @@ void app_main(void) {
         ESP_LOGW(TAG, "Pantalla no disponible (continuant sense display)");
     if (button_manager_init() != ESP_OK)
         ESP_LOGW(TAG, "Botó BOOT no disponible");
+    /* Greeting task created now, while internal DRAM is still contiguous
+     * (later it fragments and an 8 KB stack cannot be allocated). It waits
+     * for WiFi internally before speaking. */
+    if (xTaskCreate(greet_task, "greet", 8192, NULL, 3, NULL) != pdPASS)
+        ESP_LOGW(TAG, "Tasca de salutació no creada");
     ESP_LOGI(TAG, "heap intern després display: %u", (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
     /* Web after WiFi: httpd_start needs lwIP/netif initialized first. */
     ESP_ERROR_CHECK(wifi_manager_init());

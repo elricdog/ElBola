@@ -15,6 +15,7 @@
 #include "esp_adc/adc_cali.h"
 #include "esp_heap_caps.h"
 #include "lvgl.h"
+#include "elbola_font.h"
 #include "others/snapshot/lv_snapshot.h"
 #include "board_config.h"
 #include "wifi_manager.h"
@@ -41,7 +42,18 @@ static lv_obj_t *s_main_scr = NULL;
 static lv_obj_t *s_wifi_scr = NULL;
 static lv_obj_t *s_time_label = NULL;
 static lv_obj_t *s_date_label = NULL;
+static lv_obj_t *s_text_box = NULL;
 static lv_obj_t *s_text_label = NULL;
+static int s_text_scroll = 0; /* pixels scrolled up inside the teleprompter */
+static bool s_text_auto = true;      /* ping-pong auto-scroll when overflowing */
+static int s_text_dir = 1;           /* +1 down, -1 up */
+static int s_text_pause = 0;         /* pause ticks at each end */
+static bool s_text_dismissed = false; /* tap dismissed the prompter */
+#define TEXT_BOX_W 132
+#define TEXT_BOX_H 44
+#define TEXT_BOX_X 54
+#define TEXT_BOX_Y 176
+#define TEXT_SCROLL_STEP 22
 static lv_obj_t *s_eye_l = NULL;
 static lv_obj_t *s_eye_r = NULL;
 static lv_obj_t *s_eye_blocks[2][5][5]; /* [eye][row][col] pixel blocks */
@@ -51,6 +63,7 @@ static lv_obj_t *s_batt_fill = NULL;
 static lv_obj_t *s_batt_text = NULL;
 static lv_obj_t *s_wave_box = NULL;
 static lv_obj_t *s_wave_bars[5];
+static lv_obj_t *s_phase_lbl = NULL;
 static lv_obj_t *s_toast_box = NULL;
 static lv_obj_t *s_toast_label = NULL;
 static lv_timer_t *s_toast_timer = NULL;
@@ -134,6 +147,23 @@ static void apply_face(void) {
 }
 
 /* Single animation timer: blinking, speaking mouth, listening eye drift. */
+static int text_max_scroll(void);
+
+/* Ping-pong auto-scroll: while the text overflows, glide down to the end,
+ * pause, glide back up, pause, repeat. A swipe takes manual control and a
+ * tap dismisses the prompter; a new text re-enables auto mode. */
+static void text_auto_step(void) {
+    if (!s_text_auto || s_text_dismissed || s_recording || !s_text_box || !s_text_label) return;
+    if (lv_obj_has_flag(s_text_box, LV_OBJ_FLAG_HIDDEN)) return;
+    int maxs = text_max_scroll();
+    if (maxs <= 0) return;
+    if (s_text_pause > 0) { s_text_pause--; return; }
+    s_text_scroll += s_text_dir * 2;
+    if (s_text_scroll >= maxs) { s_text_scroll = maxs; s_text_dir = -1; s_text_pause = 12; }
+    else if (s_text_scroll <= 0) { s_text_scroll = 0; s_text_dir = 1; s_text_pause = 12; }
+    lv_obj_set_y(s_text_label, 4 - s_text_scroll);
+}
+
 static void anim_timer_cb(lv_timer_t *timer) {
     (void)timer;
     static int blink_count = 0;
@@ -175,6 +205,7 @@ static void anim_timer_cb(lv_timer_t *timer) {
             lv_obj_set_y(s_wave_bars[i], 28 - h);
         }
     }
+    text_auto_step();
 }
 
 /* --- Widgets (called with the LVGL lock held) --- */
@@ -242,15 +273,33 @@ static void refresh_wifi_screen(void) {
     }
 }
 
+static TaskHandle_t s_voice_task = NULL;
+
+/* The voice-turn task is created once at boot (internal DRAM is too
+ * fragmented later to allocate a fresh stack per tap) and parked on a
+ * notification until a tap or the BOOT button asks for a turn. */
 static void voice_turn_task(void *arg) {
     (void)arg;
-    ESP_LOGI(TAG, "voice_touch: tasca iniciada");
-    voice_turn_result_t res;
-    esp_err_t err = voice_turn_run("veu", 15000, true, &res);
-    if (res.reply) free(res.reply);
-    if (err != ESP_OK) ESP_LOGW(TAG, "Torn de veu per tàctil fallit: %s", esp_err_to_name(err));
-    s_turn_running = false;
-    vTaskDelete(NULL);
+    ESP_LOGI(TAG, "voice_touch: tasca persistent llesta");
+    while (1) {
+        ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+        voice_turn_result_t res;
+        esp_err_t err = voice_turn_run("veu", 15000, true, &res);
+        if (res.reply) free(res.reply);
+        if (err != ESP_OK) ESP_LOGW(TAG, "Torn de veu per tàctil fallit: %s", esp_err_to_name(err));
+        s_turn_running = false;
+    }
+}
+
+static void start_voice_turn(const char *who) {
+    if (s_turn_running) return;
+    if (!s_voice_task) {
+        ESP_LOGE(TAG, "%s: tasca de veu no creada", who);
+        return;
+    }
+    s_turn_running = true;
+    ESP_LOGI(TAG, "%s: torn de veu iniciat", who);
+    xTaskNotifyGive(s_voice_task);
 }
 
 /* Short BOOT-button press state machine:
@@ -272,48 +321,84 @@ void display_manager_button_press(void *ctx) {
         return;
     }
     if (!s_turn_running) {
-        s_turn_running = true;
         ESP_LOGI(TAG, "Botó: inicia escolta");
-        if (xTaskCreate(voice_turn_task, "voice_touch", 16384, NULL, 4, NULL) != pdPASS) {
-            ESP_LOGE(TAG, "No s'ha pogut crear la tasca de veu");
-            s_turn_running = false;
-        }
+        start_voice_turn("Botó");
     }
 }
 
 static void on_tap(int x, int y, void *ctx) {
     (void)ctx;
     if (!s_inited) return;
+    display_manager_hide_toast(); /* any tap dismisses STT/TTS toast */
+    /* ...and dismisses the prompter (stop auto-scroll, hide the box). */
+    if (lvgl_port_lock(100)) {
+        s_text_dismissed = true;
+        s_text_auto = false;
+        if (s_text_box) lv_obj_add_flag(s_text_box, LV_OBJ_FLAG_HIDDEN);
+        lvgl_port_unlock();
+    }
     if (s_recording) { /* second tap: stop capture, run STT now */
         ESP_LOGI(TAG, "Toc: atura la gravació");
         audio_manager_request_stop();
         return;
     }
-    if (!lvgl_port_lock(0)) return;
-    if (s_wifi_scr && lv_screen_active() == s_wifi_scr) {
-        if (x >= BACK_BTN_X && x < BACK_BTN_X + BACK_BTN_W &&
-            y >= BACK_BTN_Y && y < BACK_BTN_Y + BACK_BTN_H)
-            lv_screen_load(s_main_scr);
+    /* A busy LVGL mutex must not eat the tap: fall through to the voice
+     * turn instead of returning. */
+    if (lvgl_port_lock(100)) {
+        if (s_wifi_scr && lv_screen_active() == s_wifi_scr) {
+            if (x >= BACK_BTN_X && x < BACK_BTN_X + BACK_BTN_W &&
+                y >= BACK_BTN_Y && y < BACK_BTN_Y + BACK_BTN_H)
+                lv_screen_load(s_main_scr);
+            lvgl_port_unlock();
+            return;
+        }
+        if (x >= WIFI_WIDGET_X && x < WIFI_WIDGET_X + WIFI_WIDGET_W &&
+            y >= WIFI_WIDGET_Y && y < WIFI_WIDGET_Y + WIFI_WIDGET_H) {
+            ESP_LOGI(TAG, "Toc: obre pantalla WiFi");
+            refresh_wifi_screen();
+            lv_screen_load(s_wifi_scr);
+            lvgl_port_unlock();
+            return;
+        }
         lvgl_port_unlock();
-        return;
     }
-    if (x >= WIFI_WIDGET_X && x < WIFI_WIDGET_X + WIFI_WIDGET_W &&
-        y >= WIFI_WIDGET_Y && y < WIFI_WIDGET_Y + WIFI_WIDGET_H) {
-        ESP_LOGI(TAG, "Toc: obre pantalla WiFi");
-        refresh_wifi_screen();
-        lv_screen_load(s_wifi_scr);
-        lvgl_port_unlock();
-        return;
+    ESP_LOGI(TAG, "Toc: inicia torn de veu");
+    start_voice_turn("Toc");
+}
+
+static void on_swipe(int dx, int dy, void *ctx);
+void display_manager_simulate_tap(int x, int y) { on_tap(x, y, NULL); }
+void display_manager_simulate_swipe(int dx, int dy) { on_swipe(dx, dy, NULL); }
+bool display_manager_turn_running(void) { return s_turn_running; }
+
+/* Teleprompter scrolling (swipe up/down). Helpers run with LVGL locked. */
+static int text_max_scroll(void) {
+    if (!s_text_label || !s_text_box) return 0;
+    int visible = TEXT_BOX_H - 8;
+    int content = lv_obj_get_height(s_text_label);
+    return content > visible ? content - visible : 0;
+}
+
+static void text_apply_scroll(void) {
+    int maxs = text_max_scroll();
+    if (s_text_scroll > maxs) s_text_scroll = maxs;
+    if (s_text_scroll < 0) s_text_scroll = 0;
+    lv_obj_set_y(s_text_label, 4 - s_text_scroll);
+}
+
+static void on_swipe(int dx, int dy, void *ctx) {
+    (void)dx;
+    (void)ctx;
+    if (!s_inited || !lvgl_port_lock(0)) return;
+    if (lv_screen_active() == s_main_scr && s_text_box &&
+        !lv_obj_has_flag(s_text_box, LV_OBJ_FLAG_HIDDEN)) {
+        /* Swipe takes manual control away from the ping-pong auto-scroll. */
+        s_text_auto = false;
+        /* Finger up (dy<0) reveals later text; finger down, earlier text. */
+        s_text_scroll += (dy < 0 ? TEXT_SCROLL_STEP : -TEXT_SCROLL_STEP);
+        text_apply_scroll();
     }
     lvgl_port_unlock();
-    if (!s_turn_running) {
-        s_turn_running = true;
-        ESP_LOGI(TAG, "Toc: inicia torn de veu");
-        if (xTaskCreate(voice_turn_task, "voice_touch", 16384, NULL, 4, NULL) != pdPASS) {
-            ESP_LOGE(TAG, "No s'ha pogut crear la tasca de veu");
-            s_turn_running = false;
-        }
-    }
 }
 
 esp_err_t display_manager_init(void) {
@@ -413,13 +498,13 @@ esp_err_t display_manager_init(void) {
      * circle — clock/date centred at top, face centred, widgets at
      * mid-height left/right, teleprompter at bottom. */
     s_time_label = lv_label_create(scr);
-    lv_obj_set_style_text_font(s_time_label, &lv_font_montserrat_20, LV_PART_MAIN);
+    lv_obj_set_style_text_font(s_time_label, &elbola_font_20, LV_PART_MAIN);
     lv_obj_set_style_text_color(s_time_label, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
     lv_obj_align(s_time_label, LV_ALIGN_TOP_MID, 0, 14);
     lv_label_set_text(s_time_label, "--:--");
 
     s_date_label = lv_label_create(scr);
-    lv_obj_set_style_text_font(s_date_label, &lv_font_montserrat_14, LV_PART_MAIN);
+    lv_obj_set_style_text_font(s_date_label, &elbola_font_14, LV_PART_MAIN);
     lv_obj_set_style_text_color(s_date_label, lv_color_hex(0x9AD1FF), LV_PART_MAIN);
     lv_obj_align(s_date_label, LV_ALIGN_TOP_MID, 0, 40);
     lv_label_set_text(s_date_label, "—");
@@ -446,6 +531,15 @@ esp_err_t display_manager_init(void) {
         lv_obj_set_style_radius(s_wifi_bars[i], 2, LV_PART_MAIN);
         lv_obj_clear_flag(s_wifi_bars[i], LV_OBJ_FLAG_SCROLLABLE);
     }
+
+    /* State acronym over the WiFi widget (IDLE/HEAR/STT/LLM/RX/TTS). */
+    s_phase_lbl = lv_label_create(scr);
+    lv_obj_set_size(s_phase_lbl, 58, 16);
+    lv_obj_set_pos(s_phase_lbl, WIFI_WIDGET_X - 2, WIFI_WIDGET_Y - 18);
+    lv_obj_set_style_text_font(s_phase_lbl, &elbola_font_14, LV_PART_MAIN);
+    lv_obj_set_style_text_color(s_phase_lbl, lv_color_hex(0x8899AA), LV_PART_MAIN);
+    lv_obj_set_style_text_align(s_phase_lbl, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
+    lv_label_set_text(s_phase_lbl, "IDLE");
 
     /* Battery widget (right): fill bar + percentage, coloured by level. */
     lv_obj_t *batt_box = lv_obj_create(scr);
@@ -477,7 +571,7 @@ esp_err_t display_manager_init(void) {
     lv_obj_set_style_radius(s_batt_fill, 2, LV_PART_MAIN);
     lv_obj_clear_flag(s_batt_fill, LV_OBJ_FLAG_SCROLLABLE);
     s_batt_text = lv_label_create(batt_box);
-    lv_obj_set_style_text_font(s_batt_text, &lv_font_montserrat_14, LV_PART_MAIN);
+    lv_obj_set_style_text_font(s_batt_text, &elbola_font_14, LV_PART_MAIN);
     lv_obj_set_style_text_color(s_batt_text, lv_color_hex(0xDDDDDD), LV_PART_MAIN);
     lv_obj_align(s_batt_text, LV_ALIGN_BOTTOM_MID, 0, -3);
     lv_label_set_text(s_batt_text, "--%");
@@ -528,13 +622,25 @@ esp_err_t display_manager_init(void) {
         lv_obj_clear_flag(s_mouth_blocks[i], LV_OBJ_FLAG_SCROLLABLE);
     }
 
-    s_text_label = lv_label_create(scr);
-    lv_obj_set_width(s_text_label, 120);
-    lv_obj_set_style_text_font(s_text_label, &lv_font_montserrat_16, LV_PART_MAIN);
+    /* Teleprompter: dark box with border so the text never blends with
+     * the face; swipe up/down scrolls when the text does not fit. */
+    s_text_box = lv_obj_create(scr);
+    lv_obj_set_size(s_text_box, TEXT_BOX_W, TEXT_BOX_H);
+    lv_obj_set_pos(s_text_box, TEXT_BOX_X, TEXT_BOX_Y);
+    lv_obj_set_style_bg_color(s_text_box, lv_color_hex(0x141B3A), LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(s_text_box, LV_OPA_COVER, LV_PART_MAIN);
+    lv_obj_set_style_border_width(s_text_box, 1, LV_PART_MAIN);
+    lv_obj_set_style_border_color(s_text_box, lv_color_hex(0x2A3550), LV_PART_MAIN);
+    lv_obj_set_style_radius(s_text_box, 8, LV_PART_MAIN);
+    lv_obj_set_style_pad_all(s_text_box, 0, LV_PART_MAIN);
+    lv_obj_clear_flag(s_text_box, LV_OBJ_FLAG_SCROLLABLE);
+    s_text_label = lv_label_create(s_text_box);
+    lv_obj_set_width(s_text_label, TEXT_BOX_W - 8);
+    lv_obj_set_style_text_font(s_text_label, &elbola_font_16, LV_PART_MAIN);
     lv_obj_set_style_text_color(s_text_label, lv_color_hex(0xDDDDDD), LV_PART_MAIN);
     lv_obj_set_style_text_align(s_text_label, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
     lv_label_set_long_mode(s_text_label, LV_LABEL_LONG_WRAP);
-    lv_obj_align(s_text_label, LV_ALIGN_BOTTOM_MID, 0, -12);
+    lv_obj_set_pos(s_text_label, 4, 4);
     lv_label_set_text(s_text_label, "ElBola llest");
 
     /* Recording wave: 5 bars centred above the teleprompter, hidden
@@ -571,7 +677,7 @@ esp_err_t display_manager_init(void) {
     lv_obj_clear_flag(s_toast_box, LV_OBJ_FLAG_SCROLLABLE);
     s_toast_label = lv_label_create(s_toast_box);
     lv_obj_set_width(s_toast_label, 170);
-    lv_obj_set_style_text_font(s_toast_label, &lv_font_montserrat_14, LV_PART_MAIN);
+    lv_obj_set_style_text_font(s_toast_label, &elbola_font_14, LV_PART_MAIN);
     lv_obj_set_style_text_color(s_toast_label, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
     lv_obj_set_style_text_align(s_toast_label, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
     lv_obj_align(s_toast_label, LV_ALIGN_CENTER, 0, 0);
@@ -583,7 +689,7 @@ esp_err_t display_manager_init(void) {
     lv_obj_set_style_bg_color(s_wifi_scr, lv_color_hex(0x0B1026), LV_PART_MAIN);
     lv_obj_set_style_bg_opa(s_wifi_scr, LV_OPA_COVER, LV_PART_MAIN);
     lv_obj_t *wd_title = lv_label_create(s_wifi_scr);
-    lv_obj_set_style_text_font(wd_title, &lv_font_montserrat_20, LV_PART_MAIN);
+    lv_obj_set_style_text_font(wd_title, &elbola_font_20, LV_PART_MAIN);
     lv_obj_set_style_text_color(wd_title, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
     lv_obj_align(wd_title, LV_ALIGN_TOP_MID, 0, 14);
     lv_label_set_text(wd_title, "WiFi");
@@ -598,7 +704,7 @@ esp_err_t display_manager_init(void) {
     lv_obj_t **wd_lbls[5] = { &s_wd_mode, &s_wd_state, &s_wd_ssid, &s_wd_ip, &s_wd_rssi };
     for (int i = 0; i < 5; i++) {
         *wd_lbls[i] = lv_label_create(s_wifi_scr);
-        lv_obj_set_style_text_font(*wd_lbls[i], &lv_font_montserrat_16, LV_PART_MAIN);
+        lv_obj_set_style_text_font(*wd_lbls[i], &elbola_font_16, LV_PART_MAIN);
         lv_obj_set_style_text_color(*wd_lbls[i], lv_color_hex(0xDDDDDD), LV_PART_MAIN);
         lv_obj_align(*wd_lbls[i], LV_ALIGN_TOP_MID, 0, wd_y[i]);
         lv_label_set_text(*wd_lbls[i], "—");
@@ -609,7 +715,12 @@ esp_err_t display_manager_init(void) {
     lvgl_port_unlock();
 
     touch_manager_set_tap_cb(on_tap, NULL);
+    touch_manager_set_swipe_cb(on_swipe, NULL);
     button_manager_set_press_cb(display_manager_button_press, NULL);
+    /* Persistent voice task: allocate its stack now, while internal DRAM
+     * is still plentiful (creating it per tap fails later). */
+    if (xTaskCreate(voice_turn_task, "voice_touch", 16384, NULL, 4, &s_voice_task) != pdPASS)
+        ESP_LOGE(TAG, "No s'ha pogut crear la tasca persistent de veu");
     s_inited = true;
     ESP_LOGI(TAG, "Pantalla GC9A01 240x240 + LVGL llesta");
     return ESP_OK;
@@ -634,8 +745,19 @@ void display_manager_set_text(const char *text) {
     if (!s_inited || !text) return;
     strncpy(s_text_buf, text, sizeof(s_text_buf) - 1);
     s_text_buf[sizeof(s_text_buf) - 1] = '\0';
+    ESP_LOGI(TAG, "set_text: %s", s_text_buf);
     if (!lvgl_port_lock(0)) return;
-    if (s_text_label) lv_label_set_text(s_text_label, s_text_buf);
+    if (s_text_label) {
+        s_text_scroll = 0;
+        s_text_auto = true;   /* new text: resume ping-pong auto-scroll */
+        s_text_dir = 1;
+        s_text_pause = 0;
+        s_text_dismissed = false;
+        lv_obj_clear_flag(s_text_box, LV_OBJ_FLAG_HIDDEN);
+        lv_label_set_text(s_text_label, s_text_buf);
+        lv_obj_update_layout(s_text_box);
+        text_apply_scroll();
+    }
     lvgl_port_unlock();
 }
 
@@ -643,8 +765,13 @@ void display_manager_set_recording(bool recording) {
     s_recording = recording;
     if (!s_inited || !s_wave_box) return;
     if (!lvgl_port_lock(0)) return;
-    if (recording) lv_obj_clear_flag(s_wave_box, LV_OBJ_FLAG_HIDDEN);
-    else lv_obj_add_flag(s_wave_box, LV_OBJ_FLAG_HIDDEN);
+    if (recording) {
+        lv_obj_clear_flag(s_wave_box, LV_OBJ_FLAG_HIDDEN);
+        if (s_text_box) lv_obj_add_flag(s_text_box, LV_OBJ_FLAG_HIDDEN); /* no overlap */
+    } else {
+        lv_obj_add_flag(s_wave_box, LV_OBJ_FLAG_HIDDEN);
+        if (s_text_box && !s_text_dismissed) lv_obj_clear_flag(s_text_box, LV_OBJ_FLAG_HIDDEN);
+    }
     lvgl_port_unlock();
 }
 
@@ -652,6 +779,38 @@ static void toast_hide_cb(lv_timer_t *timer) {
     (void)timer;
     if (s_toast_box) lv_obj_add_flag(s_toast_box, LV_OBJ_FLAG_HIDDEN);
     s_toast_timer = NULL;
+}
+
+void display_manager_set_phase(const char *phase) {
+    if (!s_inited || !phase || !s_phase_lbl) return;
+    static lv_color_t col_idle, col_hear, col_stt, col_llm, col_rx, col_tts;
+    static bool colors_init = false;
+    if (!colors_init) {
+        col_idle = lv_color_hex(0x8899AA);
+        col_hear = lv_color_hex(0x51FF8A);
+        col_stt = lv_color_hex(0xFFD166);
+        col_llm = lv_color_hex(0x66D9FF);
+        col_rx = lv_color_hex(0x4DD0E1);
+        col_tts = lv_color_hex(0xFF9F43);
+        colors_init = true;
+    }
+    lv_color_t col = col_idle;
+    if (!strcmp(phase, "HEAR")) col = col_hear;
+    else if (!strcmp(phase, "STT")) col = col_stt;
+    else if (!strcmp(phase, "LLM")) col = col_llm;
+    else if (!strcmp(phase, "RX")) col = col_rx;
+    else if (!strcmp(phase, "TTS")) col = col_tts;
+    if (!lvgl_port_lock(100)) return;
+    lv_label_set_text(s_phase_lbl, phase);
+    lv_obj_set_style_text_color(s_phase_lbl, col, LV_PART_MAIN);
+    lvgl_port_unlock();
+}
+
+void display_manager_hide_toast(void) {
+    if (!s_inited || !lvgl_port_lock(0)) return;
+    if (s_toast_timer) { lv_timer_delete(s_toast_timer); s_toast_timer = NULL; }
+    if (s_toast_box) lv_obj_add_flag(s_toast_box, LV_OBJ_FLAG_HIDDEN);
+    lvgl_port_unlock();
 }
 
 void display_manager_show_toast(const char *text) {

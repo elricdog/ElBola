@@ -11,6 +11,7 @@ idf_component_register(
         "plugin_manager.c"
         "ota_manager.c"
         "display_manager.c"
+        "elbola_font.c"
         "audio_manager.c"
         "voice_turn.c"
         "touch_manager.c"

@@ -16,3 +16,8 @@ typedef struct {
  * stops on 800 ms of silence after speech, or on a second tap). */
 esp_err_t voice_turn_run(const char *session_id, uint32_t duration_ms, bool vad_mode,
                          voice_turn_result_t *out);
+
+/* Sentence-pipelined LLM+TTS for an already-transcribed user text (also used
+ * by the /api/voice/pipeline test endpoint). session_out receives the id. */
+esp_err_t voice_turn_pipeline(const char *user_text, const char *session_id,
+                              char *session_out, size_t session_out_len, char **reply_out);
