@@ -587,14 +587,24 @@ static esp_err_t handle_files_upload(httpd_req_t *req) {
 }
 
 static esp_err_t handle_mcp(httpd_req_t *req) {
-    char body[8192];
-    int len = httpd_req_recv(req, body, sizeof(body) - 1);
-    if (len <= 0) return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Cos buit");
+    /* Heap buffers: httpd stack is only 12 KB. */
+    char *body = heap_caps_malloc(8192, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    char *out = heap_caps_malloc(8192, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!body || !out) {
+        free(body); free(out);
+        return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Sense memòria");
+    }
+    int len = httpd_req_recv(req, body, 8191);
+    if (len <= 0) {
+        free(body); free(out);
+        return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Cos buit");
+    }
     body[len] = '\0';
-    char out[8192];
-    mcp_handle_request(body, out, sizeof(out));
-    if (!out[0]) return httpd_resp_send(req, NULL, 0); /* notification: no response */
-    return send_json(req, out);
+    mcp_handle_request(body, out, 8192);
+    if (!out[0]) { free(body); free(out); return httpd_resp_send(req, NULL, 0); } /* notification */
+    esp_err_t err = send_json(req, out);
+    free(body); free(out);
+    return err;
 }
 
 static esp_err_t handle_plugins_list(httpd_req_t *req) {
