@@ -2,6 +2,7 @@
 #include <string.h>
 #include "esp_log.h"
 #include "esp_err.h"
+#include "esp_ota_ops.h"
 #include "driver/uart.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -75,6 +76,7 @@ void app_main(void) {
     ESP_ERROR_CHECK(wifi_manager_init());
     ESP_ERROR_CHECK(ble_manager_init());
     ESP_ERROR_CHECK(web_server_start());
+    esp_ota_mark_app_valid_cancel_rollback(); /* Confirm OTA: no rollback. */
     xTaskCreate(serial_provision_task, "serial_prov", 4096, NULL, 4, NULL);
     ESP_LOGI(TAG, "ElBola llest. Web: http://192.168.4.1/ (hotspot) o http://elbola.local/");
     while (1) {

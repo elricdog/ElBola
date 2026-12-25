@@ -7,6 +7,10 @@ idf_component_register(
         "llm_client.c"
         "session_store.c"
         "conversation.c"
+        "file_manager.c"
+        "mcp_server.c"
+        "plugin_manager.c"
+        "ota_manager.c"
         "web_server.c"
     EMBED_TXTFILES
         "web/index.html"
@@ -24,6 +28,8 @@ idf_component_register(
         bt
         esp_psram
         esp_http_client
+        app_update
+        esp_https_ota
         mbedtls
         spiffs
         json

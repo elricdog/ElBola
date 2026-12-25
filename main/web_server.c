@@ -16,6 +16,10 @@
 #include "session_store.h"
 #include "conversation.h"
 #include "llm_client.h"
+#include "file_manager.h"
+#include "mcp_server.h"
+#include "plugin_manager.h"
+#include "ota_manager.h"
 
 static const char *TAG = "web_server";
 
@@ -409,6 +413,225 @@ static esp_err_t handle_stt(httpd_req_t *req) {
     return send_json(req, buf);
 }
 
+static esp_err_t handle_files_list(httpd_req_t *req) {
+    char query[256];
+    char path[128] = "/";
+    if (httpd_req_get_url_query_str(req, query, sizeof(query)) == ESP_OK) {
+        httpd_query_key_value(query, "path", path, sizeof(path));
+    }
+    fm_entry_t entries[FM_MAX_ENTRIES];
+    int count = 0;
+    if (fm_list(path, entries, &count) != ESP_OK)
+        return httpd_resp_send_err(req, HTTPD_404_NOT_FOUND, "Carpeta no trobada");
+    cJSON *root = cJSON_CreateObject();
+    cJSON_AddStringToObject(root, "path", path);
+    cJSON *arr = cJSON_CreateArray();
+    for (int i = 0; i < count; i++) {
+        cJSON *e = cJSON_CreateObject();
+        cJSON_AddStringToObject(e, "name", entries[i].name);
+        cJSON_AddBoolToObject(e, "is_dir", entries[i].is_dir);
+        cJSON_AddNumberToObject(e, "size", (double)entries[i].size);
+        cJSON_AddNumberToObject(e, "mtime", (double)entries[i].mtime);
+        cJSON_AddItemToArray(arr, e);
+    }
+    cJSON_AddItemToObject(root, "entries", arr);
+    char *json = cJSON_PrintUnformatted(root);
+    cJSON_Delete(root);
+    esp_err_t err = send_json(req, json);
+    free(json);
+    return err;
+}
+
+static esp_err_t handle_files_raw(httpd_req_t *req) {
+    char query[256];
+    char path[128] = {0};
+    if (httpd_req_get_url_query_str(req, query, sizeof(query)) != ESP_OK ||
+        httpd_query_key_value(query, "path", path, sizeof(path)) != ESP_OK || !path[0])
+        return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Falta path");
+    uint8_t *data = NULL;
+    size_t len = 0;
+    if (fm_read(path, &data, &len) != ESP_OK)
+        return httpd_resp_send_err(req, HTTPD_404_NOT_FOUND, "Fitxer no trobat");
+    httpd_resp_set_type(req, fm_content_type(path));
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    esp_err_t err = httpd_resp_send(req, (const char *)data, len);
+    free(data);
+    return err;
+}
+
+static esp_err_t handle_files_write(httpd_req_t *req) {
+    char body[16384];
+    int len = httpd_req_recv(req, body, sizeof(body) - 1);
+    if (len <= 0) return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Cos buit");
+    body[len] = '\0';
+    cJSON *root = cJSON_Parse(body);
+    if (!root) return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "JSON invalid");
+    cJSON *path = cJSON_GetObjectItem(root, "path");
+    cJSON *content = cJSON_GetObjectItem(root, "content");
+    if (!cJSON_IsString(path) || !cJSON_IsString(content)) {
+        cJSON_Delete(root);
+        return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Falten path/content");
+    }
+    esp_err_t err = fm_write(path->valuestring, (const uint8_t *)content->valuestring, strlen(content->valuestring));
+    cJSON_Delete(root);
+    if (err != ESP_OK) return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "No s'ha pogut escriure");
+    return send_json(req, "{\"ok\":true}");
+}
+
+static esp_err_t handle_files_mkdir(httpd_req_t *req) {
+    char body[512];
+    int len = httpd_req_recv(req, body, sizeof(body) - 1);
+    if (len <= 0) return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Cos buit");
+    body[len] = '\0';
+    cJSON *root = cJSON_Parse(body);
+    cJSON *path = root ? cJSON_GetObjectItem(root, "path") : NULL;
+    if (!cJSON_IsString(path)) { if (root) cJSON_Delete(root); return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Falta path"); }
+    esp_err_t err = fm_mkdir(path->valuestring);
+    cJSON_Delete(root);
+    if (err != ESP_OK) return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "No s'ha pogut crear la carpeta");
+    return send_json(req, "{\"ok\":true}");
+}
+
+static esp_err_t handle_files_rename(httpd_req_t *req) {
+    char body[512];
+    int len = httpd_req_recv(req, body, sizeof(body) - 1);
+    if (len <= 0) return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Cos buit");
+    body[len] = '\0';
+    cJSON *root = cJSON_Parse(body);
+    cJSON *from = root ? cJSON_GetObjectItem(root, "from") : NULL;
+    cJSON *to = root ? cJSON_GetObjectItem(root, "to") : NULL;
+    if (!cJSON_IsString(from) || !cJSON_IsString(to)) { if (root) cJSON_Delete(root); return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Falten from/to"); }
+    esp_err_t err = fm_rename(from->valuestring, to->valuestring);
+    cJSON_Delete(root);
+    if (err != ESP_OK) return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "No s'ha pogut renombrar");
+    return send_json(req, "{\"ok\":true}");
+}
+
+static esp_err_t handle_files_delete(httpd_req_t *req) {
+    char body[512];
+    int len = httpd_req_recv(req, body, sizeof(body) - 1);
+    if (len <= 0) return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Cos buit");
+    body[len] = '\0';
+    cJSON *root = cJSON_Parse(body);
+    cJSON *path = root ? cJSON_GetObjectItem(root, "path") : NULL;
+    if (!cJSON_IsString(path)) { if (root) cJSON_Delete(root); return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Falta path"); }
+    esp_err_t err = fm_delete(path->valuestring);
+    cJSON_Delete(root);
+    if (err != ESP_OK) return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "No s'ha pogut esborrar");
+    return send_json(req, "{\"ok\":true}");
+}
+
+static esp_err_t handle_files_upload(httpd_req_t *req) {
+    /* Multipart: extract filename from first part header, save bytes after
+     * the first CRLFCRLF up to the trailing CRLF--boundary. */
+    size_t content_len = req->content_len;
+    if (content_len <= 0 || content_len > 1048576)
+        return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Mida no vàlida");
+    uint8_t *body = malloc(content_len);
+    if (!body) return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Sense memòria");
+    int received = 0;
+    while ((size_t)received < content_len) {
+        int r = httpd_req_recv(req, (char *)body + received, content_len - received);
+        if (r <= 0) { free(body); return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Rebuig incomplet"); }
+        received += r;
+    }
+    char filename[128] = {0};
+    char *hdr = (char *)body;
+    char *fn = strstr(hdr, "filename=\"");
+    if (fn) {
+        fn += 10;
+        char *end = strchr(fn, '"');
+        if (end) { size_t n = end - fn; if (n >= sizeof(filename)) n = sizeof(filename) - 1; memcpy(filename, fn, n); }
+    }
+    uint8_t *start = NULL;
+    for (size_t i = 0; i + 3 < (size_t)received; i++) {
+        if (body[i] == '\r' && body[i + 1] == '\n' && body[i + 2] == '\r' && body[i + 3] == '\n') { start = body + i + 4; break; }
+    }
+    uint8_t *end = NULL;
+    for (size_t i = (size_t)received; i > 3; i--) {
+        if (body[i - 3] == '\r' && body[i - 2] == '\n' && body[i - 1] == '-' && body[i] == '-') { end = body + i - 3; break; }
+    }
+    if (!filename[0] || !start || !end || end <= start) { free(body); return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Multipart invàlid"); }
+    char dest[160];
+    snprintf(dest, sizeof(dest), "/%s", filename);
+    esp_err_t err = fm_write(dest, start, end - start);
+    free(body);
+    if (err != ESP_OK) return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "No s'ha pogut pujar");
+    return send_json(req, "{\"ok\":true}");
+}
+
+static esp_err_t handle_mcp(httpd_req_t *req) {
+    char body[8192];
+    int len = httpd_req_recv(req, body, sizeof(body) - 1);
+    if (len <= 0) return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Cos buit");
+    body[len] = '\0';
+    char out[8192];
+    mcp_handle_request(body, out, sizeof(out));
+    if (!out[0]) return httpd_resp_send(req, NULL, 0); /* notification: no response */
+    return send_json(req, out);
+}
+
+static esp_err_t handle_plugins_list(httpd_req_t *req) {
+    char *buf = malloc(8192);
+    if (!buf) return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Sense memòria");
+    plugin_list_json(buf, 8192);
+    esp_err_t err = send_json(req, buf);
+    free(buf);
+    return err;
+}
+
+static esp_err_t handle_plugin_file(httpd_req_t *req) {
+    uint8_t *data = NULL;
+    size_t len = 0;
+    const char *ctype = NULL;
+    esp_err_t err = plugin_serve(req->uri, &data, &len, &ctype);
+    ESP_LOGI(TAG, "plugin_file uri='%s' err=%s len=%d", req->uri, esp_err_to_name(err), (int)len);
+    if (err != ESP_OK)
+        return httpd_resp_send_err(req, HTTPD_404_NOT_FOUND, "Plugin no trobat");
+    httpd_resp_set_type(req, ctype);
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    err = httpd_resp_send(req, (const char *)data, len);
+    free(data);
+    return err;
+}
+
+static esp_err_t handle_ota_status(httpd_req_t *req) {
+    char latest[32] = {0};
+    char url[256] = {0};
+    esp_err_t err = ota_check_latest(latest, sizeof(latest), url, sizeof(url));
+    char buf[512];
+    if (err != ESP_OK) {
+        snprintf(buf, sizeof(buf), "{\"current\":\"%s\",\"latest\":null,\"update_available\":false,\"error\":\"no s'ha pogut consultar GitHub\"}",
+                 ota_current_version());
+    } else {
+        snprintf(buf, sizeof(buf), "{\"current\":\"%s\",\"latest\":\"%s\",\"update_available\":%s,\"download_url\":\"%s\"}",
+                 ota_current_version(), latest,
+                 strcmp(latest, ota_current_version()) != 0 ? "true" : "false", url);
+    }
+    return send_json(req, buf);
+}
+
+static esp_err_t handle_ota_update(httpd_req_t *req) {
+    char body[512];
+    int len = httpd_req_recv(req, body, sizeof(body) - 1);
+    if (len <= 0) return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Cos buit");
+    body[len] = '\0';
+    cJSON *root = cJSON_Parse(body);
+    cJSON *url = root ? cJSON_GetObjectItem(root, "url") : NULL;
+    if (!cJSON_IsString(url) || !url->valuestring) {
+        if (root) cJSON_Delete(root);
+        return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Falta url");
+    }
+    char url_copy[256];
+    strncpy(url_copy, url->valuestring, sizeof(url_copy) - 1);
+    cJSON_Delete(root);
+    /* Respond first, then update (ota_update_from_url reboots). */
+    httpd_resp_sendstr(req, "{\"ok\":true,\"updating\":true}");
+    vTaskDelay(pdMS_TO_TICKS(100));
+    ota_update_from_url(url_copy);
+    return ESP_OK;
+}
+
 static esp_err_t handle_time(httpd_req_t *req) {
     time_t t = time(NULL);
     char buf[160];
@@ -427,9 +650,10 @@ esp_err_t web_server_start(void) {
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
     cfg.server_port = 80;
     cfg.max_open_sockets = 7;
-    cfg.max_uri_handlers = 32;
+    cfg.max_uri_handlers = 48;
     cfg.lru_purge_enable = true;
     cfg.stack_size = 16384;
+    cfg.uri_match_fn = httpd_uri_match_wildcard;
     ESP_ERROR_CHECK(httpd_start(&s_server, &cfg));
 
     const httpd_uri_t uris[] = {
@@ -456,6 +680,18 @@ esp_err_t web_server_start(void) {
         { .uri = "/api/stt", .method = HTTP_POST, .handler = handle_stt },
         { .uri = "/api/llm/health", .method = HTTP_GET, .handler = handle_llm_health },
         { .uri = "/api/time", .method = HTTP_GET, .handler = handle_time },
+        { .uri = "/api/files", .method = HTTP_GET, .handler = handle_files_list },
+        { .uri = "/api/files/raw", .method = HTTP_GET, .handler = handle_files_raw },
+        { .uri = "/api/files/write", .method = HTTP_POST, .handler = handle_files_write },
+        { .uri = "/api/files/mkdir", .method = HTTP_POST, .handler = handle_files_mkdir },
+        { .uri = "/api/files/rename", .method = HTTP_POST, .handler = handle_files_rename },
+        { .uri = "/api/files/delete", .method = HTTP_POST, .handler = handle_files_delete },
+        { .uri = "/api/files/upload", .method = HTTP_POST, .handler = handle_files_upload },
+        { .uri = "/mcp", .method = HTTP_POST, .handler = handle_mcp },
+        { .uri = "/api/plugins", .method = HTTP_GET, .handler = handle_plugins_list },
+        { .uri = "/plugins/*", .method = HTTP_GET, .handler = handle_plugin_file },
+        { .uri = "/api/ota/status", .method = HTTP_GET, .handler = handle_ota_status },
+        { .uri = "/api/ota/update", .method = HTTP_POST, .handler = handle_ota_update },
     };
     for (size_t i = 0; i < sizeof(uris) / sizeof(uris[0]); i++) {
         ESP_ERROR_CHECK(httpd_register_uri_handler(s_server, &uris[i]));

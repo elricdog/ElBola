@@ -54,6 +54,17 @@ tr:hover td { background: var(--panel2); }
 .chr { margin: 4px 0 4px 18px; font-size: 13px; color: var(--muted); }
 .page { display: none; }
 .page.active { display: block; }
+#fileEditor { width: 100%; padding: 12px; border-radius: 8px; border: 1px solid var(--border);
+              background: #0d1117; color: var(--text); font-family: ui-monospace, Consolas, monospace; font-size: 13px; }
+#filePreview iframe { width: 100%; height: 420px; border: 1px solid var(--border); border-radius: 8px; background: #fff; }
+.plugin-tabs { display: flex; gap: 8px; flex-wrap: wrap; margin: 12px 0; }
+.plugin-tabs button.active { background: var(--accent); color: #111; font-weight: 700; }
+#pluginFrame { width: 100%; height: 480px; border: 1px solid var(--border); border-radius: 8px; background: #fff; margin-top: 12px; }
+.plugin-tool { background: var(--panel2); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; margin: 8px 0; display: flex; justify-content: space-between; gap: 10px; align-items: center; }
+#filePreview img { max-width: 100%; }
+#filePreview pre { white-space: pre-wrap; word-break: break-word; }
+.upload-btn { display: inline-block; background: var(--panel2); color: var(--text); border: 1px solid var(--border);
+              padding: 9px 14px; border-radius: 8px; cursor: pointer; font-size: 14px; }
 .chat-layout { display: grid; grid-template-columns: 240px 1fr; gap: 16px; align-items: start; }
 .sessions-panel { background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius); padding: 14px; }
 .session-list { list-style: none; margin: 12px 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }

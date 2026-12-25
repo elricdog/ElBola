@@ -117,14 +117,53 @@
 
     <!-- FILES -->
     <section id="page-files" class="page">
-      <h1>Fitxers</h1>
-      <div class="panel empty">El gestor de fitxers CRUD del dispositiu (webdata) s'activarà a la Fase 4.</div>
+      <h1>Fitxers del dispositiu</h1>
+      <div class="panel">
+        <div class="panel-head">
+          <h2 id="filesPath">/</h2>
+          <div>
+            <button id="btnNewFile">+ Fitxer</button>
+            <button id="btnNewFolder">+ Carpeta</button>
+            <label class="upload-btn">Pujar fitxer<input id="fileUpload" type="file" hidden></label>
+            <button id="btnFilesUp">↑ Arrel</button>
+          </div>
+        </div>
+        <table id="filesTable">
+          <thead><tr><th>Nom</th><th>Mida</th><th>Accions</th></tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+      <div class="panel" id="fileEditorPanel" hidden>
+        <div class="panel-head">
+          <h2 id="editorTitle">Editor</h2>
+          <button id="btnSaveFile" class="primary">Desar</button>
+        </div>
+        <textarea id="fileEditor" rows="16" spellcheck="false"></textarea>
+        <p class="muted">En desar es guarda una còpia de seguretat <code>.bak</code> del fitxer anterior.</p>
+      </div>
+      <div class="panel" id="filePreviewPanel" hidden>
+        <div class="panel-head">
+          <h2 id="previewTitle">Vista prèvia</h2>
+          <button id="btnClosePreview">Tancar</button>
+        </div>
+        <div id="filePreview"></div>
+      </div>
     </section>
 
     <!-- PLUGINS -->
     <section id="page-plugins" class="page">
       <h1>Plugins</h1>
-      <div class="panel empty">Els plugins en pestanyes iframe amb pont MCP s'activaran a la Fase 6.</div>
+      <div class="panel">
+        <div class="panel-head">
+          <h2>Plugins instal·lats</h2>
+          <button id="btnRefreshPlugins" class="primary">Actualitzar</button>
+        </div>
+        <p class="muted">Els plugins viuen a <code>/plugins/&lt;id&gt;/</code> (gestor de fitxers) amb un <code>manifest.json</code>.
+          Es carreguen en pestanyes iframe i poden cridar les eines del dispositiu via pont MCP.</p>
+        <div id="pluginTabs" class="plugin-tabs"></div>
+        <div id="pluginTools" class="muted">Selecciona un plugin per veure les seves eines.</div>
+        <iframe id="pluginFrame" title="Plugin" sandbox="allow-scripts allow-same-origin" hidden></iframe>
+      </div>
     </section>
 
     <!-- CONFIG -->
@@ -146,6 +185,12 @@
         <label>Veu TTS (català) <input id="cfgTtsVoice" type="text"></label>
         <button id="btnSaveConfig" class="primary">Desar configuració</button>
         <p id="configMsg" class="muted"></p>
+      </div>
+      <div class="panel">
+        <h2>Actualització OTA (GitHub)</h2>
+        <p id="otaStatus" class="muted">Prem «Comprovar» per buscar una versió nova a elricdog/ElBola.</p>
+        <button id="btnCheckOta">Comprovar actualitzacions</button>
+        <button id="btnDoOta" class="primary" hidden>Actualitzar ara</button>
       </div>
     </section>
   </main>

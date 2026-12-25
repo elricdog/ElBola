@@ -9,6 +9,8 @@ function showPage(name) {
   if (name === 'dashboard') refreshDashboard();
   if (name === 'config') loadConfig();
   if (name === 'chat') loadSessions();
+  if (name === 'files') loadFiles('/');
+  if (name === 'plugins') loadPlugins();
 }
 $$('nav button').forEach(b => b.addEventListener('click', () => showPage(b.dataset.page)));
 
@@ -298,6 +300,265 @@ $('#btnCheckEndpoint').addEventListener('click', async () => {
     const r = await api('/api/llm/health');
     $('#chatStatus').textContent = r.endpoint === 'up' ? '✓ Endpoint en línia' : '✗ Endpoint no respon';
   } catch (e) { $('#chatStatus').textContent = '✗ Error comprovant l\'endpoint'; }
+});
+
+/* ---------- FITXERS (Fase 4) ---------- */
+let currentFilesPath = '/';
+let editingPath = null;
+
+async function loadFiles(path) {
+  currentFilesPath = path;
+  $('#filesPath').textContent = path;
+  try {
+    const data = await api('/api/files?path=' + encodeURIComponent(path));
+    const tbody = $('#filesTable tbody');
+    tbody.innerHTML = '';
+    data.entries.forEach(e => {
+      const tr = document.createElement('tr');
+      const full = (path === '/' ? '' : path) + '/' + e.name;
+      tr.innerHTML = `<td>${e.is_dir ? '📁' : '📄'} ${e.name}</td><td>${e.is_dir ? '—' : e.size + ' B'}</td>`;
+      const td = document.createElement('td');
+      if (e.is_dir) {
+        const open = document.createElement('button');
+        open.textContent = 'Obrir';
+        open.addEventListener('click', () => loadFiles(full));
+        td.appendChild(open);
+      } else {
+        const view = document.createElement('button');
+        view.textContent = 'Veure';
+        view.addEventListener('click', () => previewFile(full));
+        const edit = document.createElement('button');
+        edit.textContent = 'Editar';
+        edit.addEventListener('click', () => editFile(full));
+        const dl = document.createElement('button');
+        dl.textContent = 'Descarregar';
+        dl.addEventListener('click', () => { window.open('/api/files/raw?path=' + encodeURIComponent(full), '_blank'); });
+        td.append(view, edit, dl);
+      }
+      const ren = document.createElement('button');
+      ren.textContent = 'Renombrar';
+      ren.addEventListener('click', async () => {
+        const to = prompt('Nou nom (ruta completa):', full);
+        if (!to || to === full) return;
+        try { await api('/api/files/rename', { method: 'POST', body: JSON.stringify({ from: full, to }) }); loadFiles(currentFilesPath); }
+        catch (err) { alert('Error: ' + err.message); }
+      });
+      const del = document.createElement('button');
+      del.textContent = 'Esborrar';
+      del.addEventListener('click', async () => {
+        if (!confirm('Esborrar ' + full + '?')) return;
+        try { await api('/api/files/delete', { method: 'POST', body: JSON.stringify({ path: full }) }); loadFiles(currentFilesPath); }
+        catch (err) { alert('Error: ' + err.message); }
+      });
+      td.append(ren, del);
+      tr.appendChild(td);
+      tbody.appendChild(tr);
+    });
+  } catch (e) { $('#filesTable tbody').innerHTML = '<tr><td colspan="3" class="muted">No s\'ha pogut llistar.</td></tr>'; }
+}
+
+$('#btnFilesUp').addEventListener('click', () => {
+  const parts = currentFilesPath.split('/').filter(Boolean);
+  parts.pop();
+  loadFiles('/' + parts.join('/'));
+});
+
+$('#btnNewFolder').addEventListener('click', async () => {
+  const name = prompt('Nom de la nova carpeta:', 'nova-carpeta');
+  if (!name) return;
+  const path = (currentFilesPath === '/' ? '' : currentFilesPath) + '/' + name;
+  try { await api('/api/files/mkdir', { method: 'POST', body: JSON.stringify({ path }) }); loadFiles(currentFilesPath); }
+  catch (e) { alert('Error: ' + e.message); }
+});
+
+$('#btnNewFile').addEventListener('click', async () => {
+  const name = prompt('Nom del nou fitxer:', 'nou-fitxer.txt');
+  if (!name) return;
+  const path = (currentFilesPath === '/' ? '' : currentFilesPath) + '/' + name;
+  try {
+    await api('/api/files/write', { method: 'POST', body: JSON.stringify({ path, content: '' }) });
+    loadFiles(currentFilesPath);
+    editFile(path);
+  } catch (e) { alert('Error: ' + e.message); }
+});
+
+$('#fileUpload').addEventListener('change', async (ev) => {
+  const file = ev.target.files[0];
+  if (!file) return;
+  const form = new FormData();
+  form.append('file', file);
+  try {
+    const res = await fetch('/api/files/upload', { method: 'POST', body: form });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    loadFiles('/');
+  } catch (e) { alert('Pujada fallida: ' + e.message); }
+  ev.target.value = '';
+});
+
+async function editFile(path) {
+  try {
+    const res = await fetch('/api/files/raw?path=' + encodeURIComponent(path));
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    editingPath = path;
+    $('#editorTitle').textContent = 'Editor: ' + path;
+    $('#fileEditor').value = await res.text();
+    $('#fileEditorPanel').hidden = false;
+    $('#filePreviewPanel').hidden = true;
+  } catch (e) { alert('No s\'ha pogut obrir per editar: ' + e.message); }
+}
+
+$('#btnSaveFile').addEventListener('click', async () => {
+  if (!editingPath) return;
+  try {
+    await api('/api/files/write', { method: 'POST', body: JSON.stringify({ path: editingPath, content: $('#fileEditor').value }) });
+    $('#fileEditorPanel').hidden = true;
+    loadFiles(currentFilesPath);
+  } catch (e) { alert('Error en desar: ' + e.message); }
+});
+
+async function previewFile(path) {
+  $('#previewTitle').textContent = 'Vista prèvia: ' + path;
+  $('#filePreviewPanel').hidden = false;
+  $('#fileEditorPanel').hidden = true;
+  const el = $('#filePreview');
+  const url = '/api/files/raw?path=' + encodeURIComponent(path);
+  if (/\.(html?)$/i.test(path)) {
+    el.innerHTML = `<iframe sandbox="allow-scripts" src="${url}"></iframe>`;
+  } else if (/\.(png|jpe?g|gif|svg)$/i.test(path)) {
+    el.innerHTML = `<img src="${url}" alt="${path}">`;
+  } else if (/\.(wav|mp3)$/i.test(path)) {
+    el.innerHTML = `<audio controls src="${url}"></audio>`;
+  } else {
+    try {
+      const res = await fetch(url);
+      el.innerHTML = '<pre></pre>';
+      el.querySelector('pre').textContent = await res.text();
+    } catch (e) { el.textContent = 'No s\'ha pogut carregar la vista prèvia.'; }
+  }
+}
+
+$('#btnClosePreview').addEventListener('click', () => { $('#filePreviewPanel').hidden = true; });
+
+/* ---------- PLUGINS (Fase 6) ---------- */
+let currentPlugin = null;
+const pluginToolHandlers = new Map(); // pluginId -> Map(toolName -> {resolve, reject})
+
+async function loadPlugins() {
+  try {
+    const plugins = await api('/api/plugins');
+    const tabs = $('#pluginTabs');
+    tabs.innerHTML = '';
+    if (!plugins.length) {
+      tabs.innerHTML = '<span class="muted">Sense plugins. Crea-ne un des de la web (xat) o puja-ne un a /plugins/&lt;id&gt;/.</span>';
+      $('#pluginFrame').hidden = true;
+      return;
+    }
+    plugins.forEach(p => {
+      const btn = document.createElement('button');
+      btn.textContent = p.name + ' ' + p.version;
+      btn.className = p.id === currentPlugin ? 'active' : '';
+      btn.addEventListener('click', () => openPlugin(p));
+      tabs.appendChild(btn);
+    });
+    if (currentPlugin) {
+      const p = plugins.find(x => x.id === currentPlugin);
+      if (p) openPlugin(p, true);
+    }
+  } catch (e) { $('#pluginTabs').innerHTML = '<span class="muted">No s\'han pogut carregar els plugins.</span>'; }
+}
+
+function openPlugin(p, keepFrame) {
+  currentPlugin = p.id;
+  $$('#pluginTabs button').forEach(b => b.classList.toggle('active', b.textContent.startsWith(p.name)));
+  const frame = $('#pluginFrame');
+  frame.hidden = false;
+  if (!keepFrame || frame.dataset.plugin !== p.id) {
+    frame.dataset.plugin = p.id;
+    frame.src = '/plugins/' + encodeURIComponent(p.id) + '/' + (p.entry || 'index.html');
+  }
+  const toolsEl = $('#pluginTools');
+  if (p.tools && p.tools.length) {
+    toolsEl.innerHTML = '';
+    p.tools.forEach(t => {
+      const div = document.createElement('div');
+      div.className = 'plugin-tool';
+      div.innerHTML = `<span><strong>${t.name}</strong> — ${t.description || ''}</span>`;
+      const btn = document.createElement('button');
+      btn.textContent = 'Provar';
+      btn.addEventListener('click', () => invokePluginTool(p.id, t.name, {}));
+      div.appendChild(btn);
+      toolsEl.appendChild(div);
+    });
+  } else {
+    toolsEl.textContent = 'Aquest plugin no declara eines.';
+  }
+}
+
+function invokePluginTool(pluginId, tool, args) {
+  return new Promise((resolve, reject) => {
+    const id = 'req-' + Date.now() + '-' + Math.random().toString(36).slice(2, 7);
+    if (!pluginToolHandlers.has(pluginId)) pluginToolHandlers.set(pluginId, new Map());
+    pluginToolHandlers.get(pluginId).set(id, { resolve, reject });
+    $('#pluginFrame').contentWindow.postMessage({ type: 'elbola:invoke', id, tool, args }, '*');
+    setTimeout(() => {
+      if (pluginToolHandlers.get(pluginId)?.has(id)) {
+        pluginToolHandlers.get(pluginId).delete(id);
+        reject(new Error('Temps d\'espera esgotat'));
+      }
+    }, 10000);
+  });
+}
+
+/* Pont MCP: els plugins criden eines del dispositiu via postMessage. */
+window.addEventListener('message', async (ev) => {
+  const msg = ev.data;
+  if (!msg || typeof msg !== 'object') return;
+  if (msg.type === 'elbola:register') {
+    console.log('[ElBola] Plugin registrat:', msg.pluginId, msg.tools);
+    return;
+  }
+  if (msg.type === 'elbola:call') {
+    try {
+      const res = await api('/mcp', {
+        method: 'POST',
+        body: JSON.stringify({
+          jsonrpc: '2.0', id: msg.id, method: 'tools/call',
+          params: { name: msg.tool, arguments: msg.args || {} },
+        }),
+      });
+      const text = res?.result?.content?.[0]?.text || '';
+      ev.source.postMessage({ type: 'elbola:result', id: msg.id, ok: true, result: text }, '*');
+    } catch (e) {
+      ev.source.postMessage({ type: 'elbola:result', id: msg.id, ok: false, error: e.message }, '*');
+    }
+    return;
+  }
+  if (msg.type === 'elbola:invoke_result') {
+    const handlers = pluginToolHandlers.get(msg.pluginId);
+    const h = handlers?.get(msg.id);
+    if (h) { handlers.delete(msg.id); msg.ok ? h.resolve(msg.result) : h.reject(new Error(msg.error || 'Error de plugin')); }
+  }
+});
+
+$('#btnRefreshPlugins').addEventListener('click', loadPlugins);
+
+let pendingOtaUrl = null;
+$('#btnCheckOta').addEventListener('click', async () => {
+  $('#otaStatus').textContent = 'Consultant GitHub…';
+  try {
+    const s = await api('/api/ota/status');
+    $('#otaStatus').textContent = `Actual: ${s.current} · Última: ${s.latest || 'desconeguda'}` + (s.update_available ? ' — hi ha actualització!' : ' — ja tens la darrera versió.');
+    pendingOtaUrl = s.update_available ? s.download_url : null;
+    $('#btnDoOta').hidden = !pendingOtaUrl;
+  } catch (e) { $('#otaStatus').textContent = 'Error consultant: ' + e.message; }
+});
+$('#btnDoOta').addEventListener('click', async () => {
+  if (!pendingOtaUrl || !confirm('Actualitzar el firmware ara? El dispositiu es reiniciarà.')) return;
+  try {
+    await api('/api/ota/update', { method: 'POST', body: JSON.stringify({ url: pendingOtaUrl }) });
+    $('#otaStatus').textContent = 'Descarregant i instal·lant… el dispositiu es reiniciarà.';
+    $('#btnDoOta').hidden = true;
+  } catch (e) { $('#otaStatus').textContent = 'Error: ' + e.message; }
 });
 
 refreshDashboard();

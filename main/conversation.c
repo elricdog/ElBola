@@ -9,6 +9,8 @@
 #include "session_store.h"
 #include "wifi_manager.h"
 #include "ble_manager.h"
+#include "file_manager.h"
+#include "plugin_manager.h"
 
 static const char *TAG = "conversation";
 
@@ -46,10 +48,56 @@ static cJSON *build_tools(void) {
     params = cJSON_AddObjectToObject(fn, "parameters");
     cJSON_AddStringToObject(params, "type", "object");
     cJSON_AddItemToArray(tools, t);
+
+    {
+        t = cJSON_CreateObject();
+        cJSON_AddStringToObject(t, "type", "function");
+        fn = cJSON_AddObjectToObject(t, "function");
+        cJSON_AddStringToObject(fn, "name", "list_plugins");
+        cJSON_AddStringToObject(fn, "description", "Llista els plugins instal·lats al dispositiu i les seves eines.");
+        params = cJSON_AddObjectToObject(fn, "parameters");
+        cJSON_AddStringToObject(params, "type", "object");
+        cJSON_AddItemToArray(tools, t);
+    }
+    struct {
+        const char *name;
+        const char *desc;
+        const char *prop;
+        const char *prop_desc;
+    } file_tools[] = {
+        {"file_list", "Llista els fitxers d'una carpeta del dispositiu (webdata).", "path", "Carpeta, ex: / o /plugins"},
+        {"file_read", "Llegeix el contingut d'un fitxer de text del dispositiu.", "path", "Fitxer, ex: /plugins/index.html"},
+        {"file_write", "Crea o sobrescriu un fitxer de text del dispositiu (guarda .bak si existia).", "path", "Fitxer, ex: /plugins/index.html"},
+        {"file_delete", "Esborra un fitxer o carpeta del dispositiu.", "path", "Fitxer o carpeta"},
+    };
+    for (size_t i = 0; i < sizeof(file_tools) / sizeof(file_tools[0]); i++) {
+        t = cJSON_CreateObject();
+        cJSON_AddStringToObject(t, "type", "function");
+        fn = cJSON_AddObjectToObject(t, "function");
+        cJSON_AddStringToObject(fn, "name", file_tools[i].name);
+        cJSON_AddStringToObject(fn, "description", file_tools[i].desc);
+        params = cJSON_AddObjectToObject(fn, "parameters");
+        cJSON_AddStringToObject(params, "type", "object");
+        cJSON *props = cJSON_AddObjectToObject(params, "properties");
+        cJSON *p = cJSON_AddObjectToObject(props, file_tools[i].prop);
+        cJSON_AddStringToObject(p, "type", "string");
+        cJSON_AddStringToObject(p, "description", file_tools[i].prop_desc);
+        if (strcmp(file_tools[i].name, "file_write") == 0) {
+            cJSON *cp = cJSON_AddObjectToObject(props, "content");
+            cJSON_AddStringToObject(cp, "type", "string");
+            cJSON_AddStringToObject(cp, "description", "Contingut complet del fitxer");
+        }
+        cJSON *req_arr = cJSON_CreateArray();
+        cJSON_AddItemToArray(req_arr, cJSON_CreateString(file_tools[i].prop));
+        if (strcmp(file_tools[i].name, "file_write") == 0)
+            cJSON_AddItemToArray(req_arr, cJSON_CreateString("content"));
+        cJSON_AddItemToObject(params, "required", req_arr);
+        cJSON_AddItemToArray(tools, t);
+    }
     return tools;
 }
 
-static char *exec_tool(const char *name) {
+static char *exec_tool(const char *name, const char *arguments) {
     if (strcmp(name, "get_device_status") == 0) {
         char ip[16];
         wifi_manager_get_ip(ip, sizeof(ip));
@@ -71,6 +119,95 @@ static char *exec_tool(const char *name) {
         /* Return immediately; results are visible via get_ble_status/devices. */
         char *out = malloc(128);
         snprintf(out, 128, "{\"scanning\":true,\"duration_ms\":5000}");
+        return out;
+    }
+    if (strcmp(name, "list_plugins") == 0) {
+        char *buf = malloc(4096);
+        if (!buf) return NULL;
+        plugin_list_json(buf, 4096);
+        return buf;
+    }
+    if (strcmp(name, "file_list") == 0) {
+        char path[128] = "/";
+        cJSON *args = cJSON_Parse(arguments);
+        if (args) {
+            cJSON *p = cJSON_GetObjectItem(args, "path");
+            if (cJSON_IsString(p) && p->valuestring) strncpy(path, p->valuestring, sizeof(path) - 1);
+            cJSON_Delete(args);
+        }
+        fm_entry_t entries[FM_MAX_ENTRIES];
+        int count = 0;
+        if (fm_list(path, entries, &count) != ESP_OK) {
+            char *out = malloc(256);
+            snprintf(out, 256, "{\"error\":\"carpeta no trobada: %s\"}", path);
+            return out;
+        }
+        cJSON *root = cJSON_CreateArray();
+        for (int i = 0; i < count; i++) {
+            cJSON *e = cJSON_CreateObject();
+            cJSON_AddStringToObject(e, "name", entries[i].name);
+            cJSON_AddBoolToObject(e, "is_dir", entries[i].is_dir);
+            cJSON_AddNumberToObject(e, "size", (double)entries[i].size);
+            cJSON_AddItemToArray(root, e);
+        }
+        char *json = cJSON_PrintUnformatted(root);
+        cJSON_Delete(root);
+        return json;
+    }
+    if (strcmp(name, "file_read") == 0) {
+        char path[128] = {0};
+        cJSON *args = cJSON_Parse(arguments);
+        if (args) {
+            cJSON *p = cJSON_GetObjectItem(args, "path");
+            if (cJSON_IsString(p) && p->valuestring) strncpy(path, p->valuestring, sizeof(path) - 1);
+            cJSON_Delete(args);
+        }
+        uint8_t *data = NULL;
+        size_t len = 0;
+        if (!path[0] || fm_read(path, &data, &len) != ESP_OK) {
+            char *out = malloc(256);
+            snprintf(out, 256, "{\"error\":\"fitxer no trobat: %s\"}", path);
+            return out;
+        }
+        char *out = malloc(len + 3);
+        memcpy(out, data, len);
+        out[len] = '\0';
+        free(data);
+        return out;
+    }
+    if (strcmp(name, "file_write") == 0) {
+        char path[128] = {0};
+        char *content = NULL;
+        cJSON *args = cJSON_Parse(arguments);
+        if (args) {
+            cJSON *p = cJSON_GetObjectItem(args, "path");
+            if (cJSON_IsString(p) && p->valuestring) strncpy(path, p->valuestring, sizeof(path) - 1);
+            cJSON *c = cJSON_GetObjectItem(args, "content");
+            if (cJSON_IsString(c) && c->valuestring) content = strdup(c->valuestring);
+            cJSON_Delete(args);
+        }
+        char *out = malloc(128);
+        if (!path[0] || !content) {
+            snprintf(out, 128, "{\"error\":\"falten path o content\"}");
+            free(content);
+            return out;
+        }
+        esp_err_t err = fm_write(path, (const uint8_t *)content, strlen(content));
+        free(content);
+        snprintf(out, 128, err == ESP_OK ? "{\"ok\":true,\"path\":\"%s\"}" : "{\"error\":\"no s'ha pogut escriure\"}", path);
+        return out;
+    }
+    if (strcmp(name, "file_delete") == 0) {
+        char path[128] = {0};
+        cJSON *args = cJSON_Parse(arguments);
+        if (args) {
+            cJSON *p = cJSON_GetObjectItem(args, "path");
+            if (cJSON_IsString(p) && p->valuestring) strncpy(path, p->valuestring, sizeof(path) - 1);
+            cJSON_Delete(args);
+        }
+        char *out = malloc(128);
+        esp_err_t err = path[0] ? fm_delete(path) : ESP_ERR_INVALID_ARG;
+        snprintf(out, 128, err == ESP_OK ? "{\"ok\":true}" : "{\"error\":\"no s'ha pogut esborrar\"}");
         return out;
     }
     char *out = malloc(64);
@@ -178,7 +315,7 @@ esp_err_t conversation_send(const char *session_id, const char *message, const c
         cJSON_AddItemToObject(assistant, "tool_calls", tcs);
         cJSON_AddItemToArray(messages, assistant);
         for (int i = 0; i < tool_call_count; i++) {
-            char *result = exec_tool(tool_calls[i].name);
+            char *result = exec_tool(tool_calls[i].name, tool_calls[i].arguments);
             ESP_LOGI(TAG, "Tool %s -> %s", tool_calls[i].name, result ? result : "(null)");
             cJSON *tm = cJSON_CreateObject();
             cJSON_AddStringToObject(tm, "role", "tool");
