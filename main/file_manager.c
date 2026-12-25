@@ -8,6 +8,12 @@
 #include "esp_log.h"
 
 static const char *TAG = "file_manager";
+static const char *s_base = "/webdata";
+
+void fm_set_base(const char *base) {
+    if (base && base[0] == '/') s_base = base;
+}
+const char *fm_base(void) { return s_base; }
 
 esp_err_t fm_resolve(const char *web_path, char *out, size_t out_len) {
     if (!web_path || !out || out_len < 16) return ESP_ERR_INVALID_ARG;
@@ -26,8 +32,8 @@ esp_err_t fm_resolve(const char *web_path, char *out, size_t out_len) {
     }
     size_t n = strlen(tmp);
     while (n > 1 && tmp[n - 1] == '/') tmp[--n] = '\0';
-    if (strlen("/webdata") + strlen(tmp) + 1 > out_len) return ESP_ERR_INVALID_ARG;
-    strcpy(out, "/webdata");
+    if (strlen(s_base) + strlen(tmp) + 1 > out_len) return ESP_ERR_INVALID_ARG;
+    strcpy(out, s_base);
     strcat(out, tmp);
     return ESP_OK;
 }
@@ -106,11 +112,14 @@ esp_err_t fm_write(const char *web_path, const uint8_t *data, size_t len) {
 }
 
 esp_err_t fm_mkdir(const char *web_path) {
-    /* SPIFFS (ESP-IDF 5.3 VFS) has a flat namespace: directories are
-     * virtual prefixes, so "creating" one is a no-op. */
     char path[256];
     if (fm_resolve(web_path, path, sizeof(path)) != ESP_OK) return ESP_ERR_INVALID_ARG;
-    return ESP_OK;
+    if (mkdir(path, 0775) == 0) return ESP_OK;
+    if (errno == EEXIST) return ESP_OK;
+    /* SPIFFS (ESP-IDF 5.3 VFS) has a flat namespace: directories are
+     * virtual prefixes, so ENOTSUP means "virtual dir" — fine. */
+    if (errno == ENOTSUP) return ESP_OK;
+    return ESP_FAIL;
 }
 
 esp_err_t fm_rename(const char *from_web, const char *to_web) {
@@ -144,7 +153,7 @@ static esp_err_t delete_recursive(const char *path) {
 esp_err_t fm_delete(const char *web_path) {
     char path[256];
     if (fm_resolve(web_path, path, sizeof(path)) != ESP_OK) return ESP_ERR_INVALID_ARG;
-    if (strcmp(path, "/webdata") == 0) return ESP_ERR_INVALID_ARG; /* never wipe root */
+    if (strcmp(path, s_base) == 0) return ESP_ERR_INVALID_ARG; /* never wipe root */
     return delete_recursive(path);
 }
 

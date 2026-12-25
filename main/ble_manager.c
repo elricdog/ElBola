@@ -317,11 +317,21 @@ esp_err_t ble_manager_init(void) {
     ble_hs_cfg.reset_cb = ble_app_on_reset;
     ble_hs_cfg.sync_cb = ble_app_on_sync;
     ble_store_config_init();
-    esp_err_t err = nimble_port_init();
+    /* nimble_port_init can fail transiently while the WiFi driver is
+     * associating (controller init race). Retry a few times, then degrade
+     * gracefully: the web/UI must stay up even without BLE. */
+    esp_err_t err = ESP_FAIL;
+    for (int attempt = 1; attempt <= 5 && err != ESP_OK; attempt++) {
+        err = nimble_port_init();
+        if (err != ESP_OK) {
+            ESP_LOGW(TAG, "nimble_port_init intent %d/5 fallit: %s", attempt, esp_err_to_name(err));
+            vTaskDelay(pdMS_TO_TICKS(1000));
+        }
+    }
     if (err != ESP_OK) {
-        ESP_LOGE(TAG, "nimble_port_init fallit: %s", esp_err_to_name(err));
+        ESP_LOGE(TAG, "BLE no disponible (mode degradat, segueixo sense Bluetooth)");
         s_state = BLE_STATE_DISABLED;
-        return err;
+        return ESP_OK;
     }
     nimble_port_freertos_init(ble_host_task);
     return ESP_OK;

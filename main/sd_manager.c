@@ -1,0 +1,101 @@
+#include "sd_manager.h"
+#include <stdio.h>
+#include <string.h>
+#include <stdarg.h>
+#include <time.h>
+#include <sys/stat.h>
+#include "esp_log.h"
+#include "esp_vfs_fat.h"
+#include "driver/sdmmc_host.h"
+#include "sdmmc_cmd.h"
+#include "file_manager.h"
+
+static const char *TAG = "sd_manager";
+static bool s_mounted = false;
+static sdmmc_card_t *s_card = NULL;
+
+esp_err_t sd_manager_init(void) {
+    if (s_mounted) return ESP_OK;
+    sdmmc_host_t host = SDMMC_HOST_DEFAULT();
+    host.slot = SDMMC_HOST_SLOT_0;
+    host.flags = SDMMC_HOST_FLAG_1BIT;
+    host.max_freq_khz = SDMMC_FREQ_DEFAULT;
+
+    sdmmc_slot_config_t slot_config = SDMMC_SLOT_CONFIG_DEFAULT();
+    slot_config.width = 1;
+    slot_config.clk = 17;
+    slot_config.cmd = 21;
+    slot_config.d0 = 18;
+    slot_config.d1 = -1;
+    slot_config.d2 = -1;
+    slot_config.d3 = -1;
+    slot_config.cd = -1;
+    slot_config.wp = -1;
+
+    esp_vfs_fat_sdmmc_mount_config_t mount_config = {
+        /* Format a blank/unformatted card on first use. Only runs when
+         * the card answers but has no FAT filesystem. */
+        .format_if_mount_failed = true,
+        .max_files = 5,
+        .allocation_unit_size = 16 * 1024,
+    };
+    esp_err_t err = esp_vfs_fat_sdmmc_mount(SD_MOUNT_POINT, &host, &slot_config,
+                                            &mount_config, &s_card);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "TF no muntada (%s): segueixo amb SPIFFS", esp_err_to_name(err));
+        return err;
+    }
+    s_mounted = true;
+    sdmmc_card_print_info(stdout, s_card);
+    /* Bulk storage becomes the file-manager base (plugins, documents). */
+    fm_set_base(SD_MOUNT_POINT);
+    mkdir("/sdcard/plugins", 0775);
+    mkdir("/sdcard/logs", 0775);
+    mkdir("/sdcard/docs", 0775);
+    ESP_LOGI(TAG, "TF muntada a %s (base de fitxers/plugins)", SD_MOUNT_POINT);
+    sd_log("Boot ElBola (TF muntada)");
+    return ESP_OK;
+}
+
+bool sd_manager_is_mounted(void) { return s_mounted; }
+
+esp_err_t sd_manager_status_json(char *buf, size_t len) {
+    if (!s_mounted || !s_card) {
+        snprintf(buf, len, "{\"mounted\":false,\"base\":\"/webdata\"}");
+        return ESP_OK;
+    }
+    uint64_t total = 0, free_b = 0;
+    esp_err_t err = esp_vfs_fat_info(SD_MOUNT_POINT, &total, &free_b);
+    if (err != ESP_OK) {
+        snprintf(buf, len, "{\"mounted\":true,\"base\":\"%s\",\"info_error\":\"%s\"}",
+                 SD_MOUNT_POINT, esp_err_to_name(err));
+        return ESP_OK;
+    }
+    snprintf(buf, len,
+             "{\"mounted\":true,\"base\":\"%s\",\"total_bytes\":%llu,\"free_bytes\":%llu,"
+             "\"is_mem\":%s,\"max_freq_khz\":%u}",
+             SD_MOUNT_POINT, (unsigned long long)total, (unsigned long long)free_b,
+             s_card->is_mem ? "true" : "false", (unsigned)s_card->max_freq_khz);
+    return ESP_OK;
+}
+
+void sd_log(const char *fmt, ...) {
+    if (!s_mounted) return;
+    char line[256];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(line, sizeof(line), fmt, ap);
+    va_end(ap);
+    time_t t = time(NULL);
+    struct tm tmv;
+    char ts[64] = "";
+    if (localtime_r(&t, &tmv) && tmv.tm_year >= 124)
+        snprintf(ts, sizeof(ts), "%04u-%02u-%02u %02u:%02u:%02u  ",
+                 (unsigned)(tmv.tm_year + 1900), (unsigned)(tmv.tm_mon + 1),
+                 (unsigned)tmv.tm_mday, (unsigned)tmv.tm_hour,
+                 (unsigned)tmv.tm_min, (unsigned)tmv.tm_sec);
+    FILE *f = fopen("/sdcard/logs/elbola.log", "a");
+    if (!f) return;
+    fprintf(f, "%s%s\n", ts, line);
+    fclose(f);
+}

@@ -1,22 +1,23 @@
 # ElBola
 
-Assistent de veu per a ESP32-S3 (board `jarvis-ball`, pantalla GC9A01, codec ES8311)
-amb web embeguda, pipeline STT + LLM + TTS via endpoint OpenAI-compatible i
-sistema MCP amb plugins.
+Assistent de veu per a ESP32-S3 (board `jarvis-ball` / Spotpear ESP32-S3 1.28 BOX,
+pantalla GC9A01, codec ES8311) amb web embeguda, pipeline STT + LLM + TTS via
+endpoint OpenAI-compatible i sistema MCP amb plugins.
 
 ## Estat (verificat en viu)
 
 | Fase | Estat |
 |---|---|
-| 7 — BLE a la web | ✅ Escaneig (17-23 dispositius), connexió, descobriment GATT |
+| 7 — BLE a la web | ✅ Escaneig, connexió, descobriment GATT |
 | 1 — Config / web | ✅ Hotspot + STA + mDNS, config NVS, endpoint per defecte |
-| 2a — Xat + LLM + tools + TTS | ✅ Streaming SSE, sessions persistents, function-calling (dispositiu, BLE, fitxers, plugins), TTS WAV |
+| 2a — Xat + LLM + tools + TTS | ✅ Streaming SSE, sessions persistents, function-calling, TTS WAV |
+| 2b — Àudio full-duplex | ✅ ES8311 + I2S 24 kHz, `voice/speak` i `voice/listen` (gravació → STT → xat → TTS), guarda d'eco per energia + barge-in. AEC complet (AFE) pendent |
+| 3 — Pantalla | ✅ GC9A01 240×240 + LVGL: cara reactiva, rellotge (SNTP), bateria, WiFi, teleprompter |
 | 4 — Gestor de fitxers | ✅ CRUD, editor, vista prèvia, pujada, tools LLM |
 | 5 — Servidor MCP | ✅ `POST /mcp` (initialize, tools/list, tools/call) |
 | 6 — Plugins iframe | ✅ Descoberta per manifest, pestanyes iframe, pont postMessage |
 | 8 — OTA GitHub | ✅ Comprovació de releases, `esp_https_ota` amb rollback |
-| 2b — Àudio full-duplex (AEC, barge-in) | ⏸️ Pendent del pinout del board |
-| 3 — Pantalla (cara, teleprompter) | ⏸️ Pendent del pinout del board |
+| SD (TF) | ⏳ Codi llest (SDMMC 1-bit, fallback SPIFFS), pins del BOX per confirmar amb l'esquema |
 
 ## Endpoint per defecte
 
@@ -49,6 +50,17 @@ es connecta en mode STA i respon també a `http://elbola.local/`.
 - `GET /api/ble/status|devices|services`, `POST /api/ble/scan|stop_scan|connect|disconnect`
 - `GET|POST /api/sessions`, `GET|DELETE /api/sessions/*`, `POST /api/chat` (SSE)
 - `POST /api/tts`, `POST /api/stt`, `GET /api/llm/health`, `GET /api/time`
+- `POST /api/voice/speak`, `POST /api/voice/listen`, `GET /api/audio/status`
 - `GET /api/files`, `GET /api/files/raw`, `POST /api/files/write|mkdir|rename|delete|upload`
 - `POST /mcp` (JSON-RPC), `GET /api/plugins`, `GET /plugins/<id>/<fitxer>`
 - `GET /api/ota/status`, `POST /api/ota/update`
+- `GET /api/sd/status` (TF card; quan està muntada, fitxers i plugins van a `/sdcard`)
+
+## Notes de hardware
+
+- Pins del board: `main/board_config.h` (Spotpear ESP32-S3 1.28 BOX).
+- L'ordre d'inicialització importa (RAM interna ~190 KB): àudio → BLE →
+  pantalla → WiFi → web → SD. La tasca httpd usa stack intern (l'accés a
+  flash afirma amb stacks a PSRAM) i la config es serveix des d'una cache RAM.
+- TF: pins actuals CLK=17, CMD=21, D0=18 (de la guia DualEye); el BOX pot
+  usar altres pins — pendent de confirmar amb l'esquema.

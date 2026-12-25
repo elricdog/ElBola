@@ -295,6 +295,26 @@ $('#btnSpeakLast').addEventListener('click', async () => {
   } catch (e) { alert('TTS fallit: ' + e.message); }
 });
 
+$('#btnVoiceListen').addEventListener('click', async () => {
+  $('#chatStatus').textContent = '🎤 Gravant… parla ara (fins a 6 s)';
+  try {
+    const r = await api('/api/voice/listen', { method: 'POST', body: JSON.stringify({ session_id: currentSessionId, duration_ms: 6000 }) });
+    if (r.transcript) renderMessage('user', r.transcript, 'veu');
+    if (r.reply) { renderMessage('assistant', r.reply, 'veu'); lastAssistantText = r.reply; }
+    if (r.session_id) currentSessionId = r.session_id;
+    $('#chatStatus').textContent = '✓ Torn de veu completat';
+    loadSessions();
+  } catch (e) { $('#chatStatus').textContent = '⚠ Veu fallida: ' + e.message; }
+});
+
+$('#btnVoiceSpeakLast').addEventListener('click', async () => {
+  if (!lastAssistantText) { alert('Encara no hi ha cap resposta per llegir.'); return; }
+  try {
+    await api('/api/voice/speak', { method: 'POST', body: JSON.stringify({ text: lastAssistantText }) });
+    $('#chatStatus').textContent = '✓ Reproduït per l\'altaveu del dispositiu';
+  } catch (e) { $('#chatStatus').textContent = '⚠ Error d\'altaveu: ' + e.message; }
+});
+
 $('#btnCheckEndpoint').addEventListener('click', async () => {
   try {
     const r = await api('/api/llm/health');

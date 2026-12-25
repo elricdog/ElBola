@@ -7,6 +7,12 @@
 static const char *TAG = "config_store";
 static const char *NS = "elbola";
 
+/* RAM cache: NVS reads disable the flash cache, which asserts if the
+ * calling task's stack is in PSRAM. Serving from RAM keeps HTTP handlers
+ * (and other tasks) safe. */
+static elbola_config_t s_cache;
+static bool s_cache_valid = false;
+
 static void config_defaults(elbola_config_t *cfg) {
     memset(cfg, 0, sizeof(*cfg));
     snprintf(cfg->endpoint_url, sizeof(cfg->endpoint_url), "%s", ELBOLA_DEFAULT_ENDPOINT);
@@ -40,6 +46,7 @@ esp_err_t config_store_init(void) {
 
 esp_err_t config_store_get(elbola_config_t *cfg) {
     if (!cfg) return ESP_ERR_INVALID_ARG;
+    if (s_cache_valid) { *cfg = s_cache; return ESP_OK; }
     config_defaults(cfg);
     nvs_handle_t h;
     esp_err_t err = nvs_open(NS, NVS_READONLY, &h);
@@ -65,6 +72,8 @@ esp_err_t config_store_get(elbola_config_t *cfg) {
     if (!cfg->stt_model[0]) snprintf(cfg->stt_model, sizeof(cfg->stt_model), "%s", ELBOLA_DEFAULT_STT_MODEL);
     if (!cfg->stt_language[0]) snprintf(cfg->stt_language, sizeof(cfg->stt_language), "%s", ELBOLA_DEFAULT_STT_LANGUAGE);
     if (!cfg->tts_voice[0]) snprintf(cfg->tts_voice, sizeof(cfg->tts_voice), "%s", ELBOLA_DEFAULT_TTS_VOICE);
+    s_cache = *cfg;
+    s_cache_valid = true;
     return ESP_OK;
 }
 
@@ -86,7 +95,11 @@ esp_err_t config_store_set(const elbola_config_t *cfg) {
     nvs_set_u32(h, "ble_scan_ms", cfg->ble_scan_ms);
     err = nvs_commit(h);
     nvs_close(h);
-    if (err == ESP_OK) ESP_LOGI(TAG, "Configuracio guardada (SSID='%s', BLE=%d)", cfg->wifi_ssid, cfg->ble_enabled);
+    if (err == ESP_OK) {
+        s_cache = *cfg;
+        s_cache_valid = true;
+        ESP_LOGI(TAG, "Configuracio guardada (SSID='%s', BLE=%d)", cfg->wifi_ssid, cfg->ble_enabled);
+    }
     return err;
 }
 
@@ -97,6 +110,7 @@ esp_err_t config_store_set_str(const char *key, const char *value) {
     err = nvs_set_str(h, key, value ? value : "");
     if (err == ESP_OK) err = nvs_commit(h);
     nvs_close(h);
+    if (err == ESP_OK) s_cache_valid = false; /* reload on next get */
     return err;
 }
 

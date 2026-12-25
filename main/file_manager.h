@@ -12,8 +12,13 @@ typedef struct {
     int64_t mtime;
 } fm_entry_t;
 
-/* Converts a web path ("/plugins/foo.html") to a SPIFFS path
- * ("/webdata/plugins/foo.html"). Rejects traversal outside /webdata. */
+/* Storage base: "/webdata" (SPIFFS) by default, "/sdcard" when the TF
+ * card is mounted. Set once at boot via fm_set_base(). */
+void fm_set_base(const char *base);
+const char *fm_base(void);
+
+/* Converts a web path ("/plugins/foo.html") to a storage path
+ * (base + "/plugins/foo.html"). Rejects traversal outside the base. */
 esp_err_t fm_resolve(const char *web_path, char *out, size_t out_len);
 
 /* Lists a directory into entries (max FM_MAX_ENTRIES). Returns count. */

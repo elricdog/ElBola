@@ -1,0 +1,290 @@
+#include "audio_manager.h"
+#include <string.h>
+#include <stdlib.h>
+#include <math.h>
+#include "esp_log.h"
+#include "esp_err.h"
+#include "esp_heap_caps.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "driver/i2c_master.h"
+#include "driver/i2s_std.h"
+#include "driver/gpio.h"
+#include "esp_codec_dev.h"
+#include "esp_codec_dev_defaults.h"
+#include "es8311_codec.h"
+#include "board_config.h"
+
+static const char *TAG = "audio";
+
+static bool s_ready = false;
+static bool s_speaking = false;
+static volatile bool s_stop = false;
+static volatile int s_mic_level = 0;
+static esp_codec_dev_handle_t s_dev = NULL;
+static i2s_chan_handle_t s_tx = NULL, s_rx = NULL;
+static bool s_i2s_enabled = false;
+
+/* I2S stays disabled between uses: keeping the DMA running during BT
+ * controller init triggers an interrupt-WDT panic in r_lld_core_init. */
+static void audio_i2s_enable(void) {
+    if (s_i2s_enabled || !s_tx) return;
+    if (i2s_channel_enable(s_tx) == ESP_OK && i2s_channel_enable(s_rx) == ESP_OK)
+        s_i2s_enabled = true;
+}
+static void audio_i2s_disable(void) {
+    if (!s_i2s_enabled) return;
+    i2s_channel_disable(s_tx);
+    i2s_channel_disable(s_rx);
+    s_i2s_enabled = false;
+}
+
+static int rms_of(const int16_t *samples, size_t n) {
+    if (n == 0) return 0;
+    uint64_t acc = 0;
+    for (size_t i = 0; i < n; i++) {
+        int32_t v = samples[i];
+        acc += (uint64_t)(v * v);
+    }
+    return (int)sqrt((double)(acc / n));
+}
+
+esp_err_t audio_manager_init(void) {
+    if (s_ready) return ESP_OK;
+    i2c_master_bus_config_t bus_cfg = {
+        .i2c_port = I2C_NUM_0,
+        .sda_io_num = AUDIO_CODEC_I2C_SDA_PIN,
+        .scl_io_num = AUDIO_CODEC_I2C_SCL_PIN,
+        .clk_source = I2C_CLK_SRC_DEFAULT,
+        .glitch_ignore_cnt = 7,
+        .trans_queue_depth = 0,
+        .flags = { .enable_internal_pullup = 1 },
+    };
+    i2c_master_bus_handle_t i2c_bus = NULL;
+    esp_err_t err = i2c_new_master_bus(&bus_cfg, &i2c_bus);
+    if (err != ESP_OK) { ESP_LOGE(TAG, "I2C codec: %s", esp_err_to_name(err)); return err; }
+
+    i2s_chan_config_t chan_cfg = {
+        .id = I2S_NUM_0, .role = I2S_ROLE_MASTER,
+        .dma_desc_num = 4, .dma_frame_num = 120,
+        .auto_clear_after_cb = true, .auto_clear_before_cb = false, .intr_priority = 0,
+    };
+    err = i2s_new_channel(&chan_cfg, &s_tx, &s_rx);
+    if (err != ESP_OK) { ESP_LOGE(TAG, "i2s_new_channel: %s", esp_err_to_name(err)); return err; }
+
+    i2s_std_config_t std_cfg = {
+        .clk_cfg = { .sample_rate_hz = AUDIO_INPUT_SAMPLE_RATE,
+                     .clk_src = I2S_CLK_SRC_DEFAULT,
+                     .mclk_multiple = I2S_MCLK_MULTIPLE_256 },
+        .slot_cfg = { .data_bit_width = I2S_DATA_BIT_WIDTH_16BIT,
+                      .slot_bit_width = I2S_SLOT_BIT_WIDTH_AUTO,
+                      .slot_mode = I2S_SLOT_MODE_STEREO,
+                      .slot_mask = I2S_STD_SLOT_BOTH,
+                      .ws_width = I2S_DATA_BIT_WIDTH_16BIT,
+                      .ws_pol = false, .bit_shift = true },
+        .gpio_cfg = { .mclk = AUDIO_I2S_GPIO_MCLK, .bclk = AUDIO_I2S_GPIO_BCLK,
+                      .ws = AUDIO_I2S_GPIO_WS, .dout = AUDIO_I2S_GPIO_DOUT,
+                      .din = AUDIO_I2S_GPIO_DIN,
+                      .invert_flags = { .mclk_inv = false, .bclk_inv = false, .ws_inv = false } },
+    };
+    err = i2s_channel_init_std_mode(s_tx, &std_cfg);
+    if (err == ESP_OK) err = i2s_channel_init_std_mode(s_rx, &std_cfg);
+    if (err != ESP_OK) { ESP_LOGE(TAG, "i2s init std: %s", esp_err_to_name(err)); return err; }
+    err = i2s_channel_enable(s_tx);
+    if (err == ESP_OK) err = i2s_channel_enable(s_rx);
+    if (err != ESP_OK) { ESP_LOGE(TAG, "i2s enable: %s", esp_err_to_name(err)); return err; }
+    s_i2s_enabled = true;
+
+    gpio_config_t pa_cfg = { .pin_bit_mask = 1ULL << AUDIO_CODEC_PA_PIN, .mode = GPIO_MODE_OUTPUT,
+                             .pull_up_en = GPIO_PULLUP_DISABLE, .pull_down_en = GPIO_PULLDOWN_DISABLE,
+                             .intr_type = GPIO_INTR_DISABLE };
+    gpio_config(&pa_cfg);
+    gpio_set_level(AUDIO_CODEC_PA_PIN, 0);
+
+    audio_codec_i2c_cfg_t i2c_cfg = { .port = I2C_NUM_0, .addr = ES8311_CODEC_DEFAULT_ADDR, .bus_handle = i2c_bus };
+    const audio_codec_ctrl_if_t *ctrl_if = audio_codec_new_i2c_ctrl(&i2c_cfg);
+    audio_codec_i2s_cfg_t i2s_cfg = { .port = I2S_NUM_0, .rx_handle = s_rx, .tx_handle = s_tx };
+    const audio_codec_data_if_t *data_if = audio_codec_new_i2s_data(&i2s_cfg);
+    const audio_codec_gpio_if_t *gpio_if = audio_codec_new_gpio();
+    if (!ctrl_if || !data_if || !gpio_if) { ESP_LOGE(TAG, "interfaces null"); return ESP_FAIL; }
+
+    es8311_codec_cfg_t codec_cfg = {
+        .ctrl_if = ctrl_if, .gpio_if = gpio_if,
+        .codec_mode = ESP_CODEC_DEV_WORK_MODE_BOTH,
+        .pa_pin = AUDIO_CODEC_PA_PIN, .pa_reverted = false,
+        .master_mode = false, .use_mclk = true,
+        .hw_gain = { .pa_voltage = 5.0f, .codec_dac_voltage = 3.3f },
+        .mclk_div = 256,
+    };
+    const audio_codec_if_t *codec_if = es8311_codec_new(&codec_cfg);
+    if (!codec_if) { ESP_LOGE(TAG, "es8311_codec_new fallit"); return ESP_FAIL; }
+
+    esp_codec_dev_cfg_t dev_cfg = { .dev_type = ESP_CODEC_DEV_TYPE_IN_OUT, .codec_if = codec_if, .data_if = data_if };
+    s_dev = esp_codec_dev_new(&dev_cfg);
+    if (!s_dev) { ESP_LOGE(TAG, "esp_codec_dev_new fallit"); return ESP_FAIL; }
+
+    esp_codec_dev_sample_info_t fs = { .bits_per_sample = 16, .channel = 1, .channel_mask = 0,
+                                       .sample_rate = AUDIO_INPUT_SAMPLE_RATE, .mclk_multiple = 0 };
+    if (esp_codec_dev_open(s_dev, &fs) != ESP_CODEC_DEV_OK) { ESP_LOGE(TAG, "esp_codec_dev_open fallit"); return ESP_FAIL; }
+    esp_codec_dev_set_in_gain(s_dev, 30.0f);
+    esp_codec_dev_set_out_vol(s_dev, 80);
+    audio_i2s_disable(); /* keep DMA idle until first play/record */
+    s_ready = true;
+    ESP_LOGI(TAG, "ES8311 llest (I2S 24 kHz mono, full-duplex)");
+    return ESP_OK;
+}
+
+bool audio_manager_is_ready(void) { return s_ready; }
+bool audio_manager_is_speaking(void) { return s_speaking; }
+int audio_manager_mic_level(void) { return s_mic_level; }
+void audio_manager_stop_playback(void) { s_stop = true; }
+
+typedef struct {
+    uint16_t format, channels, bits;
+    uint32_t rate;
+    const uint8_t *data;
+    size_t data_len;
+} wav_info_t;
+
+static bool parse_wav(const uint8_t *wav, size_t len, wav_info_t *info) {
+    if (len < 44 || memcmp(wav, "RIFF", 4) != 0 || memcmp(wav + 8, "WAVE", 4) != 0) return false;
+    size_t off = 12;
+    while (off + 8 <= len) {
+        uint32_t chunk_size = (uint32_t)wav[off + 4] | ((uint32_t)wav[off + 5] << 8) |
+                              ((uint32_t)wav[off + 6] << 16) | ((uint32_t)wav[off + 7] << 24);
+        if (memcmp(wav + off, "fmt ", 4) == 0 && chunk_size >= 16) {
+            info->format = (uint16_t)wav[off + 8] | ((uint16_t)wav[off + 9] << 8);
+            info->channels = (uint16_t)wav[off + 10] | ((uint16_t)wav[off + 11] << 8);
+            info->rate = (uint32_t)wav[off + 12] | ((uint32_t)wav[off + 13] << 8) |
+                         ((uint32_t)wav[off + 14] << 16) | ((uint32_t)wav[off + 15] << 24);
+            info->bits = (uint16_t)wav[off + 22] | ((uint16_t)wav[off + 23] << 8);
+        } else if (memcmp(wav + off, "data", 4) == 0) {
+            info->data = wav + off + 8;
+            info->data_len = chunk_size;
+            if (off + 8 + chunk_size > len) info->data_len = len - (off + 8);
+            return info->format == 1 && info->channels >= 1 && info->bits == 16 && info->rate > 0 && info->data_len >= 4;
+        }
+        off += 8 + chunk_size + (chunk_size & 1);
+    }
+    return false;
+}
+
+/* Converts WAV PCM to 24 kHz mono int16 in PSRAM. Returns malloc'd buffer. */
+static int16_t *wav_to_mono24k(const uint8_t *wav, size_t len, size_t *out_samples) {
+    wav_info_t info = {0};
+    if (!parse_wav(wav, len, &info)) return NULL;
+    size_t frames = info.data_len / (info.channels * 2);
+    int16_t *src = heap_caps_malloc(frames * sizeof(int16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!src) return NULL;
+    for (size_t i = 0; i < frames; i++) {
+        const uint8_t *p = info.data + i * info.channels * 2;
+        src[i] = (int16_t)(p[0] | (p[1] << 8));
+    }
+    if (info.rate == AUDIO_INPUT_SAMPLE_RATE) {
+        *out_samples = frames;
+        return src;
+    }
+    size_t out_n = frames * AUDIO_INPUT_SAMPLE_RATE / info.rate;
+    int16_t *dst = heap_caps_malloc(out_n * sizeof(int16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!dst) { free(src); return NULL; }
+    for (size_t i = 0; i < out_n; i++) {
+        double pos = (double)i * info.rate / AUDIO_INPUT_SAMPLE_RATE;
+        size_t idx = (size_t)pos;
+        double frac = pos - idx;
+        int16_t a = src[idx < frames ? idx : frames - 1];
+        int16_t b = src[idx + 1 < frames ? idx + 1 : frames - 1];
+        dst[i] = (int16_t)(a + (b - a) * frac);
+    }
+    free(src);
+    *out_samples = out_n;
+    return dst;
+}
+
+esp_err_t audio_manager_play_wav(const uint8_t *wav, size_t len) {
+    if (!s_ready || !wav || len < 44) return ESP_ERR_INVALID_STATE;
+    size_t samples = 0;
+    int16_t *pcm = wav_to_mono24k(wav, len, &samples);
+    if (!pcm) { ESP_LOGW(TAG, "WAV no vàlid o sense memòria"); return ESP_ERR_INVALID_ARG; }
+    s_stop = false;
+    s_speaking = true;
+    audio_i2s_enable();
+    gpio_set_level(AUDIO_CODEC_PA_PIN, 1);
+    const size_t chunk = 480; /* 20 ms */
+    int16_t mic_buf[240];
+    int loud_streak = 0;
+    for (size_t off = 0; off < samples && !s_stop; off += chunk) {
+        size_t n = samples - off < chunk ? samples - off : chunk;
+        if (esp_codec_dev_write(s_dev, pcm + off, (int)(n * sizeof(int16_t))) != ESP_CODEC_DEV_OK) break;
+        /* Barge-in: sample the mic while speaking; sustained loud energy stops us. */
+        if (esp_codec_dev_read(s_dev, mic_buf, sizeof(mic_buf)) == ESP_CODEC_DEV_OK) {
+            int lvl = rms_of(mic_buf, 240);
+            s_mic_level = lvl;
+            if (lvl > 1500) {
+                if (++loud_streak >= 3) { ESP_LOGI(TAG, "Barge-in: aturada de reproducció"); s_stop = true; }
+            } else {
+                loud_streak = 0;
+            }
+        }
+    }
+    gpio_set_level(AUDIO_CODEC_PA_PIN, 0);
+    s_speaking = false;
+    audio_i2s_disable();
+    free(pcm);
+    return ESP_OK;
+}
+
+static void put_u32le(uint8_t *p, uint32_t v) { p[0] = v; p[1] = v >> 8; p[2] = v >> 16; p[3] = v >> 24; }
+static void put_u16le(uint8_t *p, uint16_t v) { p[0] = v; p[1] = v >> 8; }
+
+esp_err_t audio_manager_record_wav(uint8_t **wav_out, size_t *wav_len, uint32_t duration_ms) {
+    if (!s_ready) return ESP_ERR_INVALID_STATE;
+    if (duration_ms < 1000) duration_ms = 1000;
+    if (duration_ms > 30000) duration_ms = 30000;
+    size_t max_frames = (size_t)duration_ms * AUDIO_INPUT_SAMPLE_RATE / 1000;
+    int16_t *pcm = heap_caps_malloc(max_frames * sizeof(int16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!pcm) return ESP_ERR_NO_MEM;
+    audio_i2s_enable();
+    ESP_LOGI(TAG, "record: i2s_enabled=%d", (int)s_i2s_enabled);
+    /* Read the RX channel directly with a timeout: esp_codec_dev_read
+     * blocks forever as the first operation after an I2S restart.
+     * Frames are stereo 16-bit; keep the left channel. */
+    const size_t chunk = 480; /* mono samples per iteration */
+    int16_t *raw = heap_caps_malloc(chunk * 2 * sizeof(int16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!raw) { audio_i2s_disable(); return ESP_ERR_NO_MEM; }
+    size_t got = 0;
+    bool speech_seen = false;
+    int silence_chunks = 0;
+    while (got + chunk <= max_frames) {
+        size_t bytes_read = 0;
+        esp_err_t rr = i2s_channel_read(s_rx, raw, chunk * 2 * sizeof(int16_t),
+                                        &bytes_read, pdMS_TO_TICKS(200));
+        if (rr != ESP_OK || bytes_read < chunk * 2 * sizeof(int16_t)) {
+            if (got == 0) ESP_LOGI(TAG, "record: first read err=%s bytes=%u", esp_err_to_name(rr), (unsigned)bytes_read);
+            break;
+        }
+        for (size_t i = 0; i < chunk; i++) pcm[got + i] = raw[i * 2];
+        int lvl = rms_of(pcm + got, chunk);
+        s_mic_level = lvl;
+        got += chunk;
+        if (lvl > 600) { speech_seen = true; silence_chunks = 0; }
+        else if (speech_seen && ++silence_chunks >= 40) break; /* 800 ms de silenci */
+    }
+    audio_i2s_disable();
+    free(raw);
+    if (got == 0) { free(pcm); return ESP_FAIL; }
+    size_t total = 44 + got * 2;
+    uint8_t *wav = heap_caps_malloc(total, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!wav) { free(pcm); return ESP_ERR_NO_MEM; }
+    memcpy(wav, "RIFF", 4); put_u32le(wav + 4, (uint32_t)(36 + got * 2));
+    memcpy(wav + 8, "WAVEfmt ", 8); put_u32le(wav + 16, 16);
+    put_u16le(wav + 20, 1); put_u16le(wav + 22, 1);
+    put_u32le(wav + 24, AUDIO_INPUT_SAMPLE_RATE); put_u32le(wav + 28, AUDIO_INPUT_SAMPLE_RATE * 2);
+    put_u16le(wav + 32, 2); put_u16le(wav + 34, 16);
+    memcpy(wav + 36, "data", 4); put_u32le(wav + 40, (uint32_t)(got * 2));
+    memcpy(wav + 44, pcm, got * 2);
+    free(pcm);
+    *wav_out = wav;
+    *wav_len = total;
+    ESP_LOGI(TAG, "Gravat: %u ms de PCM", (unsigned)(got * 1000 / AUDIO_INPUT_SAMPLE_RATE));
+    return ESP_OK;
+}

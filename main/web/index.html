@@ -31,7 +31,7 @@
       <div class="cards" id="deviceCards"></div>
       <div class="panel">
         <h2>Accés ràpid</h2>
-        <p>La secció <strong>Bluetooth</strong> permet escanejar, connectar i explorar dispositius BLE. La resta de mòduls (xat, fitxers, plugins) s'activaran en les fases següents.</p>
+        <p>Des d'aquí tens accés a <strong>Bluetooth</strong> (escaneig i connexió BLE), <strong>Xat</strong> amb l'assistent, <strong>Fitxers</strong> del dispositiu, <strong>Plugins</strong> i <strong>Configuració</strong> (WiFi, endpoint, OTA).</p>
         <button onclick="showPage('bluetooth')">Anar a Bluetooth →</button>
       </div>
     </section>
@@ -108,6 +108,8 @@
           </form>
           <div class="chat-actions">
             <button id="btnSpeakLast">🔊 Llegir última resposta (TTS)</button>
+            <button id="btnVoiceListen" class="primary">🎤 Parlar amb ElBola (micròfon del dispositiu)</button>
+            <button id="btnVoiceSpeakLast">🔈 Llegir per l'altaveu del dispositiu</button>
             <button id="btnCheckEndpoint">Comprovar endpoint</button>
             <span id="chatStatus" class="muted"></span>
           </div>

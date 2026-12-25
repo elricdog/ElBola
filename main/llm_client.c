@@ -279,21 +279,39 @@ esp_err_t llm_transcribe(const uint8_t *audio, size_t audio_len, const char *fil
     snprintf(auth, sizeof(auth), "Bearer %s", cfg.api_key);
     esp_http_client_set_header(client, "Authorization", auth);
     esp_http_client_set_header(client, "Content-Type", ctype);
-    /* Header part */
     char head[512];
     int head_len = snprintf(head, sizeof(head),
         "--%s\r\nContent-Disposition: form-data; name=\"file\"; filename=\"%s\"\r\nContent-Type: audio/wav\r\n\r\n",
         s.boundary, s.filename);
-    esp_http_client_write(client, head, head_len);
-    esp_http_client_write(client, (const char *)audio, audio_len);
     char tail[512];
     int tail_len = snprintf(tail, sizeof(tail),
         "\r\n--%s\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\n%s\r\n"
         "--%s\r\nContent-Disposition: form-data; name=\"language\"\r\n\r\n%s\r\n--%s--\r\n",
         s.boundary, cfg.stt_model, s.boundary, s.language, s.boundary);
-    esp_http_client_write(client, tail, tail_len);
-    esp_err_t err = esp_http_client_perform(client);
+    /* Must open the connection before writing the body. */
+    esp_err_t err = esp_http_client_open(client, head_len + audio_len + tail_len);
+    ESP_LOGI("stt", "open err=%s", esp_err_to_name(err));
+    if (err != ESP_OK) { esp_http_client_cleanup(client); return ESP_FAIL; }
+    int w1 = esp_http_client_write(client, head, head_len);
+    int w2 = esp_http_client_write(client, (const char *)audio, audio_len);
+    int w3 = esp_http_client_write(client, tail, tail_len);
+    ESP_LOGI("stt", "writes head=%d audio=%d tail=%d (audio_len=%u)", w1, w2, w3, (unsigned)audio_len);
+    if (w1 < 0 || w2 < 0 || w3 < 0) {
+        esp_http_client_cleanup(client);
+        return ESP_FAIL;
+    }
+    err = esp_http_client_fetch_headers(client);
+    ESP_LOGI("stt", "fetch_headers err=%s", esp_err_to_name(err));
+    /* fetch_headers may report ERROR (e.g. chunked/close-delimited
+     * responses) while headers were received; always drain the body. */
+    {
+        char rbuf[1024];
+        int n;
+        while ((n = esp_http_client_read(client, rbuf, sizeof(rbuf))) > 0) { /* body via event handler */ }
+        ESP_LOGI("stt", "read done, text_len=%u", (unsigned)s.text_len);
+    }
     int status = esp_http_client_get_status_code(client);
+    ESP_LOGI("stt", "status=%d", status);
     esp_http_client_cleanup(client);
     if (err != ESP_OK || status < 200 || status >= 300) return ESP_FAIL;
     cJSON *root = cJSON_Parse(s.text_out);

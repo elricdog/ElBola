@@ -31,10 +31,9 @@ esp_err_t plugin_list_json(char *buf, size_t len) {
             if (dup) continue;
             if (seen_count < 16) { strncpy(seen[seen_count], pid, sizeof(seen[0]) - 1); seen_count++; }
             char manifest[320];
-            strncpy(manifest, "/webdata/plugins/", sizeof(manifest) - 1);
-            manifest[sizeof(manifest) - 1] = '\0';
-            strncat(manifest, pid, sizeof(manifest) - strlen(manifest) - 1);
-            strncat(manifest, "/manifest.json", sizeof(manifest) - strlen(manifest) - 1);
+            char web_manifest[128];
+            snprintf(web_manifest, sizeof(web_manifest), "/plugins/%s/manifest.json", pid);
+            if (fm_resolve(web_manifest, manifest, sizeof(manifest)) != ESP_OK) continue;
             FILE *f = fopen(manifest, "r");
             if (!f) continue;
             fseek(f, 0, SEEK_END);

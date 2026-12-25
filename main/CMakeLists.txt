@@ -11,6 +11,9 @@ idf_component_register(
         "mcp_server.c"
         "plugin_manager.c"
         "ota_manager.c"
+        "display_manager.c"
+        "audio_manager.c"
+        "sd_manager.c"
         "web_server.c"
     EMBED_TXTFILES
         "web/index.html"
@@ -34,4 +37,16 @@ idf_component_register(
         spiffs
         json
         mdns
+        esp_driver_spi
+        esp_driver_gpio
+        esp_driver_i2c
+        esp_driver_i2s
+        esp_adc
+        esp_lcd
+        esp_lcd_gc9a01
+        esp_lvgl_port
+        lvgl
+        esp_codec_dev
+        sdmmc
+        fatfs
 )

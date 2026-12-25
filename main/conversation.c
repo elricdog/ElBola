@@ -11,6 +11,7 @@
 #include "ble_manager.h"
 #include "file_manager.h"
 #include "plugin_manager.h"
+#include "display_manager.h"
 
 static const char *TAG = "conversation";
 
@@ -262,6 +263,7 @@ esp_err_t conversation_send(const char *session_id, const char *message, const c
         strncpy(my_id, session_id, sizeof(my_id) - 1);
     }
     if (out_session_id && out_len) strncpy(out_session_id, my_id, out_len - 1);
+    display_manager_set_face(FACE_THINKING);
     ESP_LOGI(TAG, "Append usuari a %s", my_id);
     session_store_append(my_id, "user", message, source ? source : "web");
 
@@ -327,9 +329,11 @@ esp_err_t conversation_send(const char *session_id, const char *message, const c
         if (round == 2 && *content) session_store_append(my_id, "assistant", content, "web");
     }
     cJSON_Delete(messages);
+    if (content && *content) display_manager_set_text(content);
     free(content);
     free(tool_calls);
     free(session);
+    display_manager_set_face(FACE_IDLE);
     if (cb && cb->on_done) cb->on_done(ctx);
     return err;
 }
