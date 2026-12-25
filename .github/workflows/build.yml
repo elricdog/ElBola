@@ -1,0 +1,33 @@
+name: Build ElBola firmware
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container: espressif/idf:v5.3.2
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build firmware
+        run: |
+          . $IDF_PATH/export.sh
+          idf.py set-target esp32s3
+          idf.py build
+      - name: Prepare release assets
+        run: |
+          cp build/elbola.bin elbola.bin
+          VERSION="${GITHUB_REF_NAME#v}"
+          printf '{"version":"%s","url":"https://github.com/elricdog/ElBola/releases/download/%s/elbola.bin","sha256":"%s"}\n' \
+            "$VERSION" "$GITHUB_REF_NAME" "$(sha256sum elbola.bin | cut -d' ' -f1)" > version.json
+          sha256sum elbola.bin > elbola.bin.sha256
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            elbola.bin
+            version.json
+            elbola.bin.sha256
