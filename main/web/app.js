@@ -57,6 +57,7 @@ async function loadConfig() {
     $('#cfgTtsVoice').value = c.tts_voice || '';
     $('#cfgTtsSteps').value = c.tts_num_step || 8;
     $('#cfgGreetBoot').checked = !!c.boot_greeting;
+    $('#cfgDebugMyVoice').checked = !!c.debug_my_voice;
     botName = c.bot_name || 'ElBola';
     $('#cfgBotName').value = c.bot_name || '';
     $('#cfgSysCtx').value = c.system_context || '';
@@ -79,6 +80,7 @@ $('#btnSaveConfig').addEventListener('click', async () => {
     tts_voice: $('#cfgTtsVoice').value,
     tts_num_step: parseInt($('#cfgTtsSteps').value, 10) || 8,
     boot_greeting: $('#cfgGreetBoot').checked,
+    debug_my_voice: $('#cfgDebugMyVoice').checked,
     bot_name: $('#cfgBotName').value.trim() || 'ElBola',
     system_context: $('#cfgSysCtx').value,
   };
@@ -90,6 +92,17 @@ $('#btnSaveConfig').addEventListener('click', async () => {
     $('#configMsg').textContent = 'Configuració desada.';
     $('#cfgApiKey').value = '';
   } catch (e) { $('#configMsg').textContent = 'Error en desar: ' + e.message; }
+});
+
+/* ---------- Debug ---------- */
+$('#btnLastTTS').addEventListener('click', async () => {
+  $('#debugMsg').textContent = 'Sintetitzant l\'última resposta…';
+  try {
+    await api('/api/debug/tts_last', { method: 'POST' });
+    $('#debugMsg').textContent = 'Reproduint per l\'altaveu del dispositiu.';
+  } catch (e) {
+    $('#debugMsg').textContent = 'Error: ' + e.message + (String(e.message).includes('400') ? ' (fes primer una prova de veu)' : '');
+  }
 });
 
 /* ---------- WiFi (múltiples xarxes, auto-connexió) ---------- */
@@ -209,6 +222,7 @@ $('#btnNewSession').addEventListener('click', async () => {
   try {
     const s = await api('/api/sessions', { method: 'POST' });
     currentSessionId = s.id;
+    lastAssistantText = ''; /* no leftover from the previous session */
     $('#chatMessages').innerHTML = '';
     loadSessions();
   } catch (e) { alert('No s\'ha pogut crear la sessió: ' + e.message); }
@@ -220,6 +234,7 @@ $('#chatForm').addEventListener('submit', async (ev) => {
   if (!text) return;
   $('#chatInput').value = '';
   renderMessage('user', text, 'web');
+  lastAssistantText = ''; /* fresh reply buffer for this send */
   const assistantEl = renderMessage('assistant', '', 'web');
   $('#chatStatus').textContent = 'Pensant…';
   try {
