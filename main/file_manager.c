@@ -61,6 +61,21 @@ esp_err_t fm_list(const char *web_path, fm_entry_t *entries, int *count) {
             size = is_dir ? 0 : (size_t)st.st_size;
             mtime = st.st_mtime;
         }
+        /* SPIFFS/VFS may not answer stat(): fall back to opendir (dirs) and
+         * fopen+ftell (files) so the web list shows real byte sizes. */
+        if (!is_dir && size == 0) {
+            DIR *t = opendir(full);
+            if (t) { closedir(t); is_dir = true; }
+            else {
+                FILE *f = fopen(full, "rb");
+                if (f) {
+                    fseek(f, 0, SEEK_END);
+                    long s = ftell(f);
+                    fclose(f);
+                    if (s > 0) size = (size_t)s;
+                }
+            }
+        }
         strncpy(entries[n].name, ent->d_name, sizeof(entries[n].name) - 1);
         entries[n].is_dir = is_dir;
         entries[n].size = size;
