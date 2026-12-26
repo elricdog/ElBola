@@ -2,7 +2,7 @@
 #include <stddef.h>
 #include "esp_err.h"
 
-#define ELBOLA_FIRMWARE_VERSION "0.2.0"
+#define ELBOLA_FIRMWARE_VERSION "0.3.0"
 #define ELBOLA_GITHUB_REPO "elricdog/ElBola"
 
 const char *ota_current_version(void);

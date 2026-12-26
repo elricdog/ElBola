@@ -85,7 +85,9 @@ static esp_err_t handle_device_info(httpd_req_t *req) {
     snprintf(macstr, sizeof(macstr), "%02X:%02X:%02X:%02X:%02X:%02X",
              mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
     cJSON_AddStringToObject(root, "mac", macstr);
-    cJSON_AddStringToObject(root, "firmware", "elbola 0.2.0");
+    char fw[32];
+    snprintf(fw, sizeof(fw), "elbola %s", ota_current_version());
+    cJSON_AddStringToObject(root, "firmware", fw);
     cJSON_AddNumberToObject(root, "uptime_s", (double)(esp_timer_get_time() / 1000000LL));
     cJSON_AddNumberToObject(root, "wifi_mode", wifi_manager_get_mode());
     cJSON_AddBoolToObject(root, "wifi_connected", wifi_manager_is_connected());

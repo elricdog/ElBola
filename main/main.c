@@ -16,6 +16,7 @@
 #include "sd_manager.h"
 #include "touch_manager.h"
 #include "button_manager.h"
+#include "led_manager.h"
 #include "llm_client.h"
 
 static const char *TAG = "elbola";
@@ -107,6 +108,8 @@ void app_main(void) {
     ESP_LOGI(TAG, "=== ElBola (ESP32-S3, jarvis-ball) ===");
     ESP_ERROR_CHECK(config_store_init());
     ESP_ERROR_CHECK(session_store_init());
+    if (led_manager_init() != ESP_OK)
+        ESP_LOGW(TAG, "LED d'estat no disponible");
     /* Order matters: internal DRAM (~190 KB) must hold WiFi + httpd
      * stack. Audio first (I2S DMA is idle between uses), then display
      * (its DMA buffers need contiguous internal RAM that the WiFi

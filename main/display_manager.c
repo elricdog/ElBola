@@ -21,6 +21,7 @@
 #include "wifi_manager.h"
 #include "touch_manager.h"
 #include "button_manager.h"
+#include "led_manager.h"
 #include "voice_turn.h"
 #include "audio_manager.h"
 
@@ -164,23 +165,86 @@ static void text_auto_step(void) {
     lv_obj_set_y(s_text_label, 4 - s_text_scroll);
 }
 
+/* --- Idle micro-expressions -------------------------------------------
+ * The old idle only blinked both eyes together every ~3 s. Now a small
+ * random scheduler picks among blinks, winks, squints, gaze shifts and a
+ * brief smile, with random pauses in between. */
+enum { IDB_BLINK = 0, IDB_WINK, IDB_SQUINT, IDB_GAZE, IDB_DOUBLE, IDB_SMILE };
+
+static void set_eye_rows(int e, int r0, int r1) {
+    for (int r = 0; r < 5; r++)
+        for (int c = 0; c < 5; c++) {
+            if (!s_eye_blocks[e][r][c]) continue;
+            if (r < r0 || r > r1) lv_obj_add_flag(s_eye_blocks[e][r][c], LV_OBJ_FLAG_HIDDEN);
+            else lv_obj_clear_flag(s_eye_blocks[e][r][c], LV_OBJ_FLAG_HIDDEN);
+        }
+}
+
 static void anim_timer_cb(lv_timer_t *timer) {
     (void)timer;
-    static int blink_count = 0;
     static int speak_phase = 0;
     static int listen_phase = 0;
     if (!s_eye_l) return;
-    /* Blink every ~3 s (21 ticks of 140 ms): only the middle row shows. */
-    blink_count++;
-    bool closed = (blink_count >= 21);
-    if (blink_count >= 21) blink_count = 0;
-    for (int e = 0; e < 2; e++)
-        for (int r = 0; r < 5; r++)
-            for (int c = 0; c < 5; c++) {
-                if (!s_eye_blocks[e][r][c]) continue;
-                if (closed && r != 2) lv_obj_add_flag(s_eye_blocks[e][r][c], LV_OBJ_FLAG_HIDDEN);
-                else lv_obj_clear_flag(s_eye_blocks[e][r][c], LV_OBJ_FLAG_HIDDEN);
+
+    static const int idle_flat[7] = { 8, 8, 8, 8, 8, 8, 8 };
+    static const int idle_smile[7] = { 5, 7, 9, 12, 9, 7, 5 };
+    static int idle_phase = 0;   /* ticks left of the current behaviour */
+    static int idle_beh = -1;    /* current behaviour id */
+    static int idle_eye = 0;     /* wink target eye */
+    static int idle_gx = 0, idle_gy = 0;
+
+    if (s_state == FACE_IDLE) {
+        if (idle_phase > 0) {
+            idle_phase--;
+            switch (idle_beh) {
+                case IDB_BLINK:
+                case IDB_DOUBLE:
+                    set_eye_rows(0, 2, 2); set_eye_rows(1, 2, 2);
+                    if (idle_beh == IDB_DOUBLE && (idle_phase & 1)) {
+                        set_eye_rows(0, 0, 4); set_eye_rows(1, 0, 4); /* open between blinks */
+                    }
+                    break;
+                case IDB_WINK:
+                    set_eye_rows(idle_eye, 2, 2);
+                    break;
+                case IDB_SQUINT:
+                    set_eye_rows(0, 1, 3); set_eye_rows(1, 1, 3);
+                    break;
+                case IDB_GAZE:
+                    lv_obj_set_x(s_eye_l, 72 + idle_gx);
+                    lv_obj_set_x(s_eye_r, 138 + idle_gx);
+                    lv_obj_set_y(s_eye_l, 80 + idle_gy);
+                    lv_obj_set_y(s_eye_r, 80 + idle_gy);
+                    break;
+                case IDB_SMILE:
+                    set_mouth_pattern(idle_smile, lv_color_hex(0x66D9FF));
+                    break;
             }
+        } else {
+            /* Neutral frame, then pick the next behaviour or rest. */
+            set_eye_rows(0, 0, 4); set_eye_rows(1, 0, 4);
+            lv_obj_set_x(s_eye_l, 72); lv_obj_set_x(s_eye_r, 138);
+            lv_obj_set_y(s_eye_l, 80); lv_obj_set_y(s_eye_r, 80);
+            set_mouth_pattern(idle_flat, lv_color_hex(0x66D9FF));
+            unsigned r = esp_random();
+            if ((r & 3) == 0) {
+                idle_phase = 2 + (r >> 2) % 8; /* rest: 0.3-1.3 s */
+            } else {
+                switch ((r >> 4) % 6) {
+                    case 0: idle_beh = IDB_BLINK;  idle_phase = 1; break;
+                    case 1: idle_beh = IDB_DOUBLE; idle_phase = 3; break;
+                    case 2: idle_beh = IDB_WINK;   idle_phase = 2; idle_eye = (r >> 8) & 1; break;
+                    case 3: idle_beh = IDB_SQUINT; idle_phase = 3 + ((r >> 8) & 3); break;
+                    case 4: idle_beh = IDB_GAZE;   idle_phase = 4 + ((r >> 8) & 5);
+                             static const int gx[] = { -6, -3, 3, 6 };
+                             static const int gy[] = { -4, 0, 4 };
+                             idle_gx = gx[(r >> 10) & 3]; idle_gy = gy[(r >> 12) % 3]; break;
+                    default: idle_beh = IDB_SMILE; idle_phase = 3 + ((r >> 8) & 4); break;
+                }
+            }
+        }
+    }
+
     if (s_state == FACE_SPEAKING) {
         speak_phase = !speak_phase;
         static const int eq_a[7] = { 8, 18, 26, 18, 8, 18, 26 };
@@ -287,7 +351,7 @@ static void voice_turn_task(void *arg) {
          * their voice (barge-in), immediately listen again. */
         for (int attempt = 0; attempt < 6; attempt++) {
             voice_turn_result_t res;
-            esp_err_t err = voice_turn_run("veu", 15000, true, &res);
+            esp_err_t err = voice_turn_run("veu", 10000, true, &res);
             if (res.reply) free(res.reply);
             if (err != ESP_OK) ESP_LOGW(TAG, "Torn de veu per tàctil fallit: %s", esp_err_to_name(err));
             if (!audio_manager_bargein_triggered()) break;
@@ -759,6 +823,7 @@ void display_manager_resume(void) {
 }
 
 void display_manager_set_face(face_state_t state) {
+    led_manager_set_state(state); /* LED follows the face even without panel */
     if (!s_inited) return;
     s_state = state;
     if (!lvgl_port_lock(0)) return;

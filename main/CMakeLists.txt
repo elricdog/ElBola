@@ -16,6 +16,7 @@ idf_component_register(
         "voice_turn.c"
         "touch_manager.c"
         "button_manager.c"
+        "led_manager.c"
         "sd_manager.c"
         "web_server.c"
     EMBED_TXTFILES
