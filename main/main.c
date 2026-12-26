@@ -17,6 +17,7 @@
 #include "touch_manager.h"
 #include "button_manager.h"
 #include "led_manager.h"
+#include "log_ring.h"
 #include "llm_client.h"
 
 static const char *TAG = "elbola";
@@ -105,6 +106,7 @@ static void serial_provision_task(void *arg) {
 }
 
 void app_main(void) {
+    log_ring_init(); /* capture boot logs into the RAM ring for the web */
     ESP_LOGI(TAG, "=== ElBola (ESP32-S3, jarvis-ball) ===");
     ESP_ERROR_CHECK(config_store_init());
     ESP_ERROR_CHECK(session_store_init());

@@ -10,6 +10,7 @@ function showPage(name) {
   if (name === 'chat') loadSessions();
   if (name === 'files') loadFiles('/');
   if (name === 'plugins') loadPlugins();
+  if (name === 'logs') startLogs(); else stopLogs();
 }
 $$('nav button').forEach(b => b.addEventListener('click', () => showPage(b.dataset.page)));
 
@@ -587,3 +588,57 @@ $('#btnDoOta').addEventListener('click', async () => {
 
 refreshDashboard();
 loadConfig(); /* carrega bot_name/system_context des de l'inici */
+
+/* ---------- LOGS (ring RAM del dispositiu) ---------- */
+let logTimer = null;
+let logRawCache = '';
+
+function logEscape(s) {
+  return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+/* Colour by level prefix: E red, W amber, I default, D/V grey. */
+function logColorize(text) {
+  return text.split('\n').map(line => {
+    const c = line.charAt(0);
+    let cls = '';
+    if (c === 'E') cls = 'lv-e';
+    else if (c === 'W') cls = 'lv-w';
+    else if (c === 'D' || c === 'V') cls = 'lv-d';
+    return cls ? '<span class="' + cls + '">' + logEscape(line) + '</span>' : logEscape(line);
+  }).join('\n');
+}
+
+async function loadLogs() {
+  try {
+    const res = await fetch('/api/logs/raw?tail=250');
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    logRawCache = await res.text();
+    const view = document.getElementById('logView');
+    view.innerHTML = logColorize(logRawCache) || '<span class="muted">Sense logs encara.</span>';
+    view.scrollTop = view.scrollHeight;
+  } catch (e) { /* keep last content */ }
+}
+
+function startLogs() {
+  loadLogs();
+  stopLogs();
+  logTimer = setInterval(() => { if (document.getElementById('logAuto').checked) loadLogs(); }, 2000);
+}
+function stopLogs() { if (logTimer) { clearInterval(logTimer); logTimer = null; } }
+
+document.getElementById('btnLogCopy').addEventListener('click', async () => {
+  try { await navigator.clipboard.writeText(logRawCache); } catch (e) { alert('No s\'ha pogut copiar: ' + e.message); }
+});
+document.getElementById('btnLogDownload').addEventListener('click', () => {
+  const blob = new Blob([logRawCache], { type: 'text/plain' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'elbola.log';
+  a.click();
+  URL.revokeObjectURL(a.href);
+});
+document.getElementById('btnLogClear').addEventListener('click', async () => {
+  if (!confirm('Buidar el registre de logs?')) return;
+  try { await api('/api/logs/clear', { method: 'POST' }); loadLogs(); } catch (e) { alert('Error: ' + e.message); }
+});

@@ -1,6 +1,7 @@
 #include "web_server.h"
 #include <string.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <dirent.h>
 #include <time.h>
 #include "esp_log.h"
@@ -25,6 +26,7 @@
 #include "esp_vfs_fat.h"
 #include "audio_manager.h"
 #include "display_manager.h"
+#include "log_ring.h"
 #include "sd_manager.h"
 #include "voice_turn.h"
 #include "touch_manager.h"
@@ -831,6 +833,55 @@ static esp_err_t handle_sd_status(httpd_req_t *req) {
 
 /* Debug probe: raw results of stat/fopen/opendir on a resolved path, to
  * diagnose which syscall misbehaves on this VFS (file sizes in listings). */
+/* Logs over HTTP: tail of the RAM ring (JSON or plain text) + clear. */
+static esp_err_t handle_logs(httpd_req_t *req) {
+    char query[64] = "";
+    httpd_req_get_url_query_str(req, query, sizeof(query));
+    int tail = 250;
+    char tv[8] = {0};
+    if (httpd_query_key_value(query, "tail", tv, sizeof(tv))) tail = atoi(tv);
+    if (tail < 1) tail = 1;
+    if (tail > LOG_RING_LINES) tail = LOG_RING_LINES;
+    char (*buf)[LOG_RING_LINE_LEN] = heap_caps_malloc(sizeof(*buf) * (size_t)tail,
+                                                      MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!buf) return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Sense memòria");
+    int n = log_ring_snapshot(buf, tail);
+    bool raw = false;
+    char rv[4] = {0};
+    if (httpd_query_key_value(query, "raw", rv, sizeof(rv)) && rv[0] == '1') raw = true;
+    esp_err_t err;
+    if (raw) {
+        size_t cap = (size_t)n * LOG_RING_LINE_LEN + n + 1;
+        char *out = heap_caps_malloc(cap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (!out) { free(buf); return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Sense memòria"); }
+        size_t o = 0;
+        for (int i = 0; i < n; i++) {
+            int w = snprintf(out + o, cap - o, "%s\n", buf[i]);
+            if (w > 0 && (size_t)w < cap - o) o += (size_t)w; else break;
+        }
+        httpd_resp_set_type(req, "text/plain; charset=utf-8");
+        httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+        err = httpd_resp_send(req, out, (int)o);
+        free(out);
+    } else {
+        cJSON *arr = cJSON_CreateArray();
+        for (int i = 0; i < n; i++) cJSON_AddItemToArray(arr, cJSON_CreateString(buf[i]));
+        char *json = cJSON_PrintUnformatted(arr);
+        err = send_json(req, json);
+        free(json);
+        cJSON_Delete(arr);
+    }
+    free(buf);
+    return err;
+}
+
+static esp_err_t handle_logs_clear(httpd_req_t *req) {
+    size_t n = log_ring_clear();
+    char buf[48];
+    snprintf(buf, sizeof(buf), "{\"ok\":true,\"cleared\":%u}", (unsigned)n);
+    return send_json(req, buf);
+}
+
 static esp_err_t handle_files_probe(httpd_req_t *req) {
     char query[256];
     char path[128] = "/";
@@ -1174,6 +1225,8 @@ esp_err_t web_server_start(void) {
         { .uri = "/api/time", .method = HTTP_GET, .handler = handle_time },
         { .uri = "/api/files", .method = HTTP_GET, .handler = handle_files_list },
     { .uri = "/api/files/probe", .method = HTTP_GET, .handler = handle_files_probe },
+    { .uri = "/api/logs", .method = HTTP_GET, .handler = handle_logs },
+    { .uri = "/api/logs/clear", .method = HTTP_POST, .handler = handle_logs_clear },
         { .uri = "/api/files/raw", .method = HTTP_GET, .handler = handle_files_raw },
         { .uri = "/api/files/write", .method = HTTP_POST, .handler = handle_files_write },
         { .uri = "/api/files/mkdir", .method = HTTP_POST, .handler = handle_files_mkdir },

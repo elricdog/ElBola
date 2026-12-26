@@ -18,6 +18,7 @@ idf_component_register(
         "button_manager.c"
         "led_manager.c"
         "sd_manager.c"
+        "log_ring.c"
         "web_server.c"
     EMBED_TXTFILES
         "web/index.html"

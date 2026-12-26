@@ -110,3 +110,11 @@ button.ghost:hover { color: var(--text); border-color: var(--accent2); }
   .sidebar { position: static; height: auto; }
   nav { flex-direction: row; flex-wrap: wrap; }
 }
+
+/* Logs page */
+.log-view { background: #0d1117; border: 1px solid var(--border); border-radius: 8px;
+            padding: 12px; max-height: 60vh; overflow-y: auto; font-family: ui-monospace, Consolas, monospace;
+            font-size: 12px; line-height: 1.5; white-space: pre-wrap; word-break: break-word; margin: 0; }
+.log-view .lv-e { color: var(--danger); }
+.log-view .lv-w { color: var(--accent); }
+.log-view .lv-d { color: var(--muted); }

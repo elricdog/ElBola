@@ -19,6 +19,7 @@
       <button data-page="files">Fitxers</button>
       <button data-page="plugins">Plugins</button>
       <button data-page="config">Configuració</button>
+      <button data-page="logs">Logs</button>
     </nav>
     <div class="side-foot" id="sideStatus">Connectant…</div>
   </aside>
@@ -187,6 +188,22 @@
         <p id="otaStatus" class="muted">Prem «Comprovar» per buscar una versió nova a elricdog/ElBola.</p>
         <button id="btnCheckOta">Comprovar actualitzacions</button>
         <button id="btnDoOta" class="primary" hidden>Actualitzar ara</button>
+      </div>
+    </section>
+    <!-- LOGS -->
+    <section id="page-logs" class="page">
+      <h1>Logs</h1>
+      <div class="panel">
+        <div class="panel-head">
+          <h2>Registre del dispositiu (RAM)</h2>
+          <div>
+            <label class="check"><input id="logAuto" type="checkbox" checked> Auto-refresc</label>
+            <button id="btnLogCopy">Copiar</button>
+            <button id="btnLogDownload">Descarregar .log</button>
+            <button id="btnLogClear" class="danger">Buidar</button>
+          </div>
+        </div>
+        <pre id="logView" class="log-view">Carregant…</pre>
       </div>
     </section>
   </main>

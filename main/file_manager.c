@@ -32,6 +32,11 @@ esp_err_t fm_resolve(const char *web_path, char *out, size_t out_len) {
     }
     size_t n = strlen(tmp);
     while (n > 1 && tmp[n - 1] == '/') tmp[--n] = '\0';
+    if (strcmp(tmp, "/") == 0) { /* root: base alone, no trailing slash */
+        if (strlen(s_base) + 1 > out_len) return ESP_ERR_INVALID_ARG;
+        strcpy(out, s_base);
+        return ESP_OK;
+    }
     if (strlen(s_base) + strlen(tmp) + 1 > out_len) return ESP_ERR_INVALID_ARG;
     strcpy(out, s_base);
     strcat(out, tmp);
