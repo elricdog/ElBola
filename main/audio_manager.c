@@ -25,9 +25,19 @@ static volatile int s_mic_level = 0;
 static bool s_aec_enabled = true;
 static volatile bool s_recording_active = false;
 static volatile bool s_bargein = false; /* user interrupted playback with voice */
+static bool s_hold = false; /* keep I2S/PA alive between back-to-back clips */
+static volatile bool s_playback_cut = false; /* clip ended by user stop or barge-in */
 
 bool audio_manager_bargein_triggered(void) { return s_bargein; }
 void audio_manager_clear_bargein(void) { s_bargein = false; }
+bool audio_manager_playback_cut(void) { return s_playback_cut; }
+void audio_manager_set_hold(bool hold) { s_hold = hold; }
+/* PA off + I2S idle: call after the last held clip of a sentence pipeline. */
+static void audio_i2s_disable(void); /* defined below with the other helpers */
+void audio_manager_idle(void) {
+    gpio_set_level(AUDIO_CODEC_PA_PIN, 0);
+    audio_i2s_disable();
+}
 static esp_codec_dev_handle_t s_dev = NULL;
 static i2s_chan_handle_t s_tx = NULL, s_rx = NULL;
 static bool s_i2s_enabled = false;
@@ -73,7 +83,7 @@ esp_err_t audio_manager_init(void) {
 
     i2s_chan_config_t chan_cfg = {
         .id = I2S_NUM_0, .role = I2S_ROLE_MASTER,
-        .dma_desc_num = 8, .dma_frame_num = 256, /* ~85 ms of buffering */
+        .dma_desc_num = 8, .dma_frame_num = 256, /* ~85 ms ring: 8x512 starved the TLS handshake (internal RAM) */
         .auto_clear_after_cb = true, .auto_clear_before_cb = false, .intr_priority = 0,
     };
     err = i2s_new_channel(&chan_cfg, &s_tx, &s_rx);
@@ -222,14 +232,18 @@ static esp_err_t play_mono24k(int16_t *pcm, size_t samples) {
     for (size_t i = 0; i < samples; i++) stereo[i * 2] = stereo[i * 2 + 1] = pcm[i];
     s_stop = false;
     s_bargein = false;
+    s_playback_cut = false;
     s_speaking = true;
+    bool was_enabled = s_i2s_enabled; /* first clip of a turn needs settling */
     audio_i2s_enable();
     gpio_set_level(AUDIO_CODEC_PA_PIN, 1);
     ESP_LOGI(TAG, "play: %u mostres (%.1f s)", (unsigned)samples, samples / 24000.0);
-    /* Pre-roll silence (~150 ms): the codec/PA needs a moment to settle,
+    /* Pre-roll silence (~280 ms): the codec/PA needs a moment to settle,
      * otherwise the first syllables of every clip are lost. Written in small
-     * chunks: a big stack array would overflow the speaker task (8 KB). */
-    {
+     * chunks: a big stack array would overflow the speaker task (8 KB).
+     * Skipped when I2S was already running (held between sentences): the
+     * codec never slept, so there is nothing to settle and no gap either. */
+    if (!was_enabled) {
         int16_t pre[960 * 2] = {0};
         for (int i = 0; i < 7; i++) esp_codec_dev_write(s_dev, pre, sizeof(pre));
     }
@@ -246,7 +260,8 @@ static esp_err_t play_mono24k(int16_t *pcm, size_t samples) {
          * Grace period: the AEC needs ~500 ms to converge at play start.
          * Non-blocking read: never stall the write loop (underruns). */
         size_t bytes_read = 0;
-        if (off >= 1200 && !s_recording_active &&
+        /* Sample the mic every 3rd chunk: keeps the write loop moving. */
+        if (off >= 1200 && !s_recording_active && (off / chunk) % 3 == 0 &&
             i2s_channel_read(s_rx, mic_buf, sizeof(mic_buf), &bytes_read, pdMS_TO_TICKS(5)) == ESP_OK &&
             bytes_read == sizeof(mic_buf)) {
             int16_t left[240], ref[240];
@@ -271,9 +286,12 @@ static esp_err_t play_mono24k(int16_t *pcm, size_t samples) {
             }
         }
     }
-    gpio_set_level(AUDIO_CODEC_PA_PIN, 0);
     s_speaking = false;
-    audio_i2s_disable();
+    if (s_stop || s_bargein) s_playback_cut = true; /* caller drops the rest */
+    if (!s_hold) { /* held: the next clip starts back-to-back, no pop/gap */
+        gpio_set_level(AUDIO_CODEC_PA_PIN, 0);
+        audio_i2s_disable();
+    }
     free(stereo);
     return ESP_OK;
 }
@@ -380,6 +398,7 @@ esp_err_t audio_manager_record_wav(uint8_t **wav_out, size_t *wav_len, uint32_t 
      * thresholds from it (absolute RMS 300 never fires in a noisy room). */
     float noise = 0.0f;
     bool noise_init = false;
+    int floor_lvl = 32767; /* slow-tracking minimum level (silence reference) */
     while (got + chunk <= max_frames && !s_stop && !s_cancel) {
         size_t bytes_read = 0;
         esp_err_t rr = i2s_channel_read(s_rx, raw, chunk * 2 * sizeof(int16_t),
@@ -402,10 +421,16 @@ esp_err_t audio_manager_record_wav(uint8_t **wav_out, size_t *wav_len, uint32_t 
             if (!noise_init) { noise = (float)lvl; noise_init = true; }
             else noise = noise * 0.9f + lvl * 0.1f;
         }
+        /* Slow-tracking minimum of the level: the silence threshold follows
+         * the CURRENT quiet passages, so a room that gets noisier after the
+         * first words still ends the turn (fixed pre-speech noise did not). */
+        if (lvl < floor_lvl) floor_lvl = lvl;
+        else if (floor_lvl < 32000) floor_lvl += 1;
         int speech_th = (int)(noise * 2.5f);
         if (speech_th < 600) speech_th = 600;
-        int silence_th = (int)(noise * 1.6f);
+        int silence_th = (int)(floor_lvl * 1.4f + 150);
         if (silence_th < 350) silence_th = 350;
+        if (silence_th > speech_th - 200) silence_th = speech_th - 200;
         if (lvl > speech_th) { speech_seen = true; silence_chunks = 0; }
         /* Require ~1.2 s of audio before allowing the silence stop: shorter
          * clips give Whisper nothing to transcribe (empty 200 response). */

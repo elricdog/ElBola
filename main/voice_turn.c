@@ -54,7 +54,12 @@ static void stream_push_sentence(stream_t *s) {
     if (!has_word) return;
     char *copy = strdup(s->pend);
     ESP_LOGI(TAG, "frase en cua: '%.48s'", s->pend);
-    if (copy) xQueueSend(s->q, &copy, 0);
+    if (copy) {
+        if (xQueueSend(s->q, &copy, 0) != pdTRUE) {
+            ESP_LOGW(TAG, "cua de frases plena: descartada '%.32s'", s->pend);
+            free(copy);
+        }
+    }
 }
 
 static void stream_token(const char *token, void *ctx_) {
@@ -79,33 +84,62 @@ static void stream_token(const char *token, void *ctx_) {
     }
 }
 
+typedef struct { uint8_t *wav; size_t len; } wav_item_t;
+
 typedef struct {
-    QueueHandle_t q;
-    SemaphoreHandle_t done;
+    QueueHandle_t q;      /* sentences (char*), NULL = end */
+    QueueHandle_t play_q; /* wav_item_t, {NULL,0} = end */
+    SemaphoreHandle_t done; /* counting: one give per task at exit */
+    volatile bool stop;   /* barge-in: synth task must not enqueue more */
 } speak_ctx_t;
 
-static void speaker_task(void *arg) {
+/* Synth task: turns queued sentences into PCM while the player is still
+ * playing the previous one, so consecutive sentences have no synthesis gap
+ * (the old serial synth->play loop left ~1 s of silence between sentences,
+ * which heard as cut-off audio). */
+static void tts_task(void *arg) {
     speak_ctx_t *p = (speak_ctx_t *)arg;
     for (;;) {
         char *s = NULL;
         if (xQueueReceive(p->q, &s, portMAX_DELAY) != pdTRUE) continue;
-        if (!s) break; /* sentinel: end of reply */
+        if (!s || p->stop) { free(s); break; }
+        display_manager_set_phase("RX");
         uint8_t *wav = NULL;
         size_t wav_len = 0;
-        display_manager_set_phase("RX");
-        if (llm_tts(s, NULL, &wav, &wav_len) == ESP_OK && wav) {
-            display_manager_set_face(FACE_SPEAKING);
-            display_manager_set_phase("TTS");
-            audio_manager_play_pcm(wav, wav_len);
-            free(wav);
+        if (llm_tts(s, NULL, &wav, &wav_len) == ESP_OK && wav && !p->stop) {
+            wav_item_t it = { .wav = wav, .len = wav_len };
+            xQueueSend(p->play_q, &it, portMAX_DELAY);
+        } else if (wav) {
+            free(wav); /* stopped mid-synthesis: drop the clip */
         } else {
             ESP_LOGW(TAG, "TTS de frase fallit");
         }
         free(s);
-        /* User interrupted with their voice: drop the rest of the reply. */
-        if (audio_manager_bargein_triggered()) {
-            ESP_LOGI(TAG, "Barge-in: es descarta la resta de la resposta");
+    }
+    wav_item_t end = { NULL, 0 };
+    xQueueSend(p->play_q, &end, portMAX_DELAY); /* wake the player */
+    xSemaphoreGive(p->done);
+    vTaskDelete(NULL);
+}
+
+static void speaker_task(void *arg) {
+    speak_ctx_t *p = (speak_ctx_t *)arg;
+    for (;;) {
+        wav_item_t it = {0};
+        if (xQueueReceive(p->play_q, &it, portMAX_DELAY) != pdTRUE) continue;
+        if (!it.wav) break; /* end of reply */
+        display_manager_set_face(FACE_SPEAKING);
+        display_manager_set_phase("TTS");
+        audio_manager_play_pcm(it.wav, it.len);
+        free(it.wav);
+        /* Interrupted (user voice barge-in or stop button): drop the rest. */
+        if (audio_manager_playback_cut()) {
+            ESP_LOGI(TAG, "Aturada (barge-in/botó): es descarta la resta de la resposta");
+            p->stop = true;
+            xQueueReset(p->play_q);
             xQueueReset(p->q);
+            char *nul = NULL;
+            xQueueSend(p->q, &nul, 0); /* wake the synth task */
             break;
         }
     }
@@ -164,15 +198,32 @@ esp_err_t voice_turn_pipeline(const char *user_text, const char *session_id,
     st.cap = 4096;
     st.reply[0] = '\0';
     speak_ctx_t spk = {0};
-    spk.q = xQueueCreate(8, sizeof(char *));
-    spk.done = xSemaphoreCreateBinary();
-    if (!spk.q || !spk.done) { free(st.reply); return ESP_ERR_NO_MEM; }
+    spk.q = xQueueCreate(16, sizeof(char *));          /* sentences from the LLM */
+    spk.play_q = xQueueCreate(2, sizeof(wav_item_t));  /* synthesized clips (PSRAM-heavy: keep short) */
+    spk.done = xSemaphoreCreateCounting(2, 0);         /* one give per task */
+    if (!spk.q || !spk.play_q || !spk.done) { free(st.reply); return ESP_ERR_NO_MEM; }
     st.q = spk.q;
-    if (xTaskCreate(speaker_task, "speak", 8192, &spk, 4, NULL) != pdPASS) {
-        ESP_LOGE(TAG, "Tasca de parla no creada");
+    if (xTaskCreate(tts_task, "tts_synth", 8192, &spk, 4, NULL) != pdPASS) {
+        ESP_LOGE(TAG, "Tasca de síntesi no creada");
         free(st.reply);
         return ESP_ERR_NO_MEM;
     }
+    if (xTaskCreate(speaker_task, "speak", 8192, &spk, 4, NULL) != pdPASS) {
+        ESP_LOGE(TAG, "Tasca de parla no creada");
+        spk.stop = true;
+        char *nul = NULL;
+        xQueueSend(spk.q, &nul, portMAX_DELAY); /* let the synth task exit */
+        /* spk lives on THIS stack: never return while the task may use it. */
+        if (xSemaphoreTake(spk.done, pdMS_TO_TICKS(60000)) == pdTRUE) {
+            vQueueDelete(spk.q);
+            vQueueDelete(spk.play_q);
+            vSemaphoreDelete(spk.done);
+        }
+        free(st.reply);
+        return ESP_ERR_NO_MEM;
+    }
+    /* Clips of this reply play back-to-back: keep I2S/PA alive between them. */
+    audio_manager_set_hold(true);
 
     conversation_cb_t cb = { .on_token = stream_token, .on_done = NULL, .on_error = NULL };
     display_manager_set_face(FACE_THINKING);
@@ -193,10 +244,20 @@ esp_err_t voice_turn_pipeline(const char *user_text, const char *session_id,
     } else {
         free(st.reply);
     }
-    /* Wait for the speaker to drain (bounded so a stuck TTS cannot hang). */
-    xSemaphoreTake(spk.done, pdMS_TO_TICKS(120000));
+    /* Wait for BOTH tasks to drain (bounded so a stuck TTS cannot hang). */
+    xSemaphoreTake(spk.done, pdMS_TO_TICKS(120000)); /* player */
+    xSemaphoreTake(spk.done, pdMS_TO_TICKS(120000)); /* synth */
+    /* Free anything left in the queues (barge-in race: a clip can be
+     * enqueued after the player already exited). */
+    wav_item_t leftover = {0};
+    while (xQueueReceive(spk.play_q, &leftover, 0) == pdTRUE) free(leftover.wav);
+    char *sleft = NULL;
+    while (xQueueReceive(spk.q, &sleft, 0) == pdTRUE) free(sleft);
     vQueueDelete(spk.q);
+    vQueueDelete(spk.play_q);
     vSemaphoreDelete(spk.done);
+    audio_manager_set_hold(false);
+    audio_manager_idle(); /* last held clip left I2S/PA on: power down */
     if (err != ESP_OK || st.len == 0) { display_manager_set_phase("IDLE"); return ESP_FAIL; }
     return ESP_OK;
 }

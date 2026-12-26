@@ -15,6 +15,9 @@ bool audio_manager_is_recording(void);
 /* True when playback was stopped by the user's voice (barge-in). */
 bool audio_manager_bargein_triggered(void);
 void audio_manager_clear_bargein(void);
+/* True when the last play_pcm ended early (user stop button or barge-in):
+ * the sentence pipeline uses it to drop the rest of the reply. */
+bool audio_manager_playback_cut(void);
 int audio_manager_mic_level(void);
 
 /* Plays a WAV buffer (any PCM rate/channels; resampled to 24 kHz mono).
@@ -22,6 +25,12 @@ int audio_manager_mic_level(void);
 esp_err_t audio_manager_play_wav(const uint8_t *wav, size_t len);
 /* Raw 24 kHz mono int16 (TTS pcm): no parsing/resampling. */
 esp_err_t audio_manager_play_pcm(const uint8_t *pcm, size_t len);
+
+/* Sentence pipeline: while hold is set, play_pcm keeps I2S/PA alive between
+ * clips (back-to-back speech, no per-sentence gap/pop). Call idle() after
+ * the last clip to power down again. */
+void audio_manager_set_hold(bool hold);
+void audio_manager_idle(void);
 
 /* Records up to duration_ms (clamped 1..30 s). With early_stop, stops
  * after 1200 ms of silence once speech was detected. Returns a malloc'd

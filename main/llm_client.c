@@ -4,6 +4,7 @@
 #include "esp_log.h"
 #include "esp_http_client.h"
 #include "esp_crt_bundle.h"
+#include "esp_heap_caps.h"
 #include "esp_random.h"
 #include "config_store.h"
 
@@ -230,7 +231,9 @@ static esp_err_t grow_event_handler(esp_http_client_event_t *evt) {
         if (g->len + evt->data_len > g->cap) {
             size_t ncap = g->cap ? g->cap * 2 : 8192;
             while (ncap < g->len + evt->data_len) ncap *= 2;
-            uint8_t *nb = realloc(g->buf, ncap);
+            /* PSRAM: TTS clips are hundreds of KB; internal realloc would
+             * fragment the heap and fail (dropped sentences = cut audio). */
+            uint8_t *nb = heap_caps_realloc(g->buf, ncap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
             if (!nb) { ESP_LOGW(TAG, "grow: realloc fallit a %u -> %u", (unsigned)g->len, (unsigned)ncap); return ESP_ERR_NO_MEM; }
             g->buf = nb;
             g->cap = ncap;
@@ -264,6 +267,14 @@ esp_err_t llm_tts(const char *text, const char *voice, uint8_t **wav_out, size_t
     cJSON_Delete(body);
     grow_buf_t g = {0};
     esp_err_t err = post_json_purpose(PURPOSE_TTS, url, json, &g);
+    if (err != ESP_OK) {
+        /* Keep-alive connections go stale on the server side: the first
+         * request after an idle period can fail on a dead socket. Retry
+         * once with a fresh connection (post_json_purpose already reset). */
+        ESP_LOGW(TAG, "tts: error (%s), reintentem amb connexió nova", esp_err_to_name(err));
+        g.len = 0; /* keep the buffer, restart the accumulation */
+        err = post_json_purpose(PURPOSE_TTS, url, json, &g);
+    }
     free(json);
     ESP_LOGI(TAG, "tts: rebuts %u bytes (err=%s)", (unsigned)g.len, esp_err_to_name(err));
     if (err != ESP_OK) {
@@ -314,7 +325,7 @@ esp_err_t llm_transcribe(const uint8_t *audio, size_t audio_len, const char *fil
         .method = HTTP_METHOD_POST,
         .event_handler = stt_event_handler,
         .user_data = &s,
-        .timeout_ms = 120000,
+        .timeout_ms = 25000, /* fail fast so the user gets feedback */
         .buffer_size_tx = 1024,
         .buffer_size = 4096,
     };
