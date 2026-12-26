@@ -1,6 +1,7 @@
 #include "web_server.h"
 #include <string.h>
 #include <stdio.h>
+#include <dirent.h>
 #include <time.h>
 #include "esp_log.h"
 #include "esp_http_server.h"
@@ -809,6 +810,35 @@ static esp_err_t handle_sd_status(httpd_req_t *req) {
     return send_json(req, buf);
 }
 
+/* Debug probe: raw results of stat/fopen/opendir on a resolved path, to
+ * diagnose which syscall misbehaves on this VFS (file sizes in listings). */
+static esp_err_t handle_files_probe(httpd_req_t *req) {
+    char query[256];
+    char path[128] = "/";
+    if (httpd_req_get_url_query_str(req, query, sizeof(query)) == ESP_OK) {
+        httpd_query_key_value(query, "path", path, sizeof(path));
+        url_decode(path);
+    }
+    char full[256];
+    if (fm_resolve(path, full, sizeof(full)) != ESP_OK)
+        return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Path invalid");
+    struct stat st;
+    int r_stat = stat(full, &st);
+    FILE *f = fopen(full, "rb");
+    long fsize = -1;
+    if (f) { fseek(f, 0, SEEK_END); fsize = ftell(f); fclose(f); }
+    DIR *d = opendir(full);
+    int r_dir = d != NULL;
+    if (d) closedir(d);
+    char buf[640];
+    snprintf(buf, sizeof(buf),
+             "{\"path\":\"%s\",\"full\":\"%s\",\"stat_ret\":%d,\"mode\":%ld,\"st_size\":%ld,"
+             "\"fopen_size\":%ld,\"opendir_ok\":%d}",
+             path, full, r_stat, r_stat == 0 ? (long)st.st_mode : -1,
+             r_stat == 0 ? (long)st.st_size : -1, fsize, r_dir);
+    return send_json(req, buf);
+}
+
 static esp_err_t handle_files_list(httpd_req_t *req) {
     char query[256];
     char path[128] = "/";
@@ -1094,6 +1124,7 @@ esp_err_t web_server_start(void) {
         { .uri = "/api/llm/health", .method = HTTP_GET, .handler = handle_llm_health },
         { .uri = "/api/time", .method = HTTP_GET, .handler = handle_time },
         { .uri = "/api/files", .method = HTTP_GET, .handler = handle_files_list },
+    { .uri = "/api/files/probe", .method = HTTP_GET, .handler = handle_files_probe },
         { .uri = "/api/files/raw", .method = HTTP_GET, .handler = handle_files_raw },
         { .uri = "/api/files/write", .method = HTTP_POST, .handler = handle_files_write },
         { .uri = "/api/files/mkdir", .method = HTTP_POST, .handler = handle_files_mkdir },
