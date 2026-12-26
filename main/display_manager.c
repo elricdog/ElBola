@@ -1,6 +1,7 @@
 #include "display_manager.h"
 #include <stdio.h>
 #include <string.h>
+#include <math.h>
 #include <time.h>
 #include "esp_log.h"
 #include "esp_err.h"
@@ -25,8 +26,47 @@
 #include "led_manager.h"
 #include "voice_turn.h"
 #include "audio_manager.h"
+#include "config_store.h"
+#include "esp_mac.h"
+#include "esp_psram.h"
+#include "ota_manager.h"
 
 static const char *TAG = "display";
+
+/* --- On-device settings (face style + background) ---------------------- */
+typedef enum { FS_PIXEL = 0, FS_HAL, FS_EMOJI } face_style_t;
+typedef enum { BG_SOLID = 0, BG_RAIN, BG_SNOW, BG_FW } bg_mode_t;
+static face_style_t s_face_style = FS_PIXEL;
+static bg_mode_t s_bg_mode = BG_SOLID;
+
+/* Settings screens + rows (tap navigation). */
+enum { ACT_NONE = 0, ACT_APAR, ACT_BG, ACT_IW, ACT_ID, ACT_EXIT, ACT_BACK,
+       ACT_FS_PIXEL, ACT_FS_HAL, ACT_FS_EMOJI,
+       ACT_BG_SOLID, ACT_BG_RAIN, ACT_BG_SNOW, ACT_BG_FW };
+typedef struct { int x, y, w, h, act; } ui_row_t;
+static lv_obj_t *s_set_scr = NULL, *s_apar_scr = NULL, *s_bg_scr = NULL;
+static lv_obj_t *s_iw_scr = NULL, *s_id_scr = NULL;
+static const ui_row_t *s_rows[5]; /* per screen: menu, apar, bg, iw, id */
+static int s_row_n[5];
+
+/* Face-style objects (HAL eye + emoji face). */
+static lv_obj_t *s_mouth_box = NULL;
+static lv_obj_t *s_hal_eye = NULL, *s_hal_ring = NULL;
+static lv_obj_t *s_emoji_face = NULL, *s_emoji_eye_l = NULL, *s_emoji_eye_r = NULL;
+static lv_obj_t *s_emoji_mouth_v[3], *s_emoji_mouth_o = NULL;
+static lv_obj_t *s_emoji_glasses = NULL, *s_emoji_wink = NULL;
+static int s_emoji_variant = 0, s_emoji_tick = 0;
+
+/* Background particle system (rain / snow / fireworks). */
+#define BG_N 32
+typedef struct { int x, y, vx, vy; uint32_t col; int life; bool on; } bg_p_t;
+static lv_obj_t *s_bg_objs[BG_N];
+static bg_p_t s_bg[BG_N];
+
+/* Forward declarations (used by anim_timer_cb / on_tap above). */
+static void emoji_apply(int variant);
+static void bg_update(void);
+static void settings_open(void);
 
 /* Widget hit-rects (round display, r=120 centred at 120,120). */
 #define WIFI_WIDGET_X 12
@@ -270,6 +310,20 @@ static void anim_timer_cb(lv_timer_t *timer) {
             lv_obj_set_y(s_wave_bars[i], 28 - h);
         }
     }
+    /* Background particles + alternate face styles (main screen only). */
+    if (lv_screen_active() == s_main_scr) {
+        bg_update();
+        if (s_face_style == FS_EMOJI && ++s_emoji_tick >= 35) {
+            s_emoji_tick = 0;
+            emoji_apply((s_emoji_variant + 1) % 4); /* ~5 s per face */
+        }
+        if (s_face_style == FS_HAL && s_hal_eye) {
+            static unsigned hal_t = 0;
+            hal_t++;
+            lv_obj_set_style_bg_opa(s_hal_eye,
+                (lv_opa_t)(70 + 30 * sinf(2.0f * (float)M_PI * hal_t / 40.0f)), LV_PART_MAIN);
+        }
+    }
     text_auto_step();
 }
 
@@ -398,6 +452,352 @@ void display_manager_button_press(void *ctx) {
     }
 }
 
+/* Long BOOT press (>=1.2 s): open the on-device settings, unless the bot is
+ * busy with a voice turn. */
+void display_manager_button_long_press(void *ctx) {
+    (void)ctx;
+    if (!s_inited) return;
+    if (s_recording || audio_manager_is_speaking() || s_turn_running) return;
+    ESP_LOGI(TAG, "Botó llarg: obre configuració");
+    if (!lvgl_port_lock(100)) return;
+    settings_open();
+    lvgl_port_unlock();
+}
+
+/* ================= On-device settings UI ================================
+ * Opened by tapping the battery widget or long-pressing BOOT. Menus are
+ * row-based (tap a row); everything fits inside the round 240x240 panel. */
+
+static void ui_row(lv_obj_t *scr, int y, const char *text, int act) {
+    lv_obj_t *btn = lv_obj_create(scr);
+    lv_obj_set_size(btn, 150, 28);
+    lv_obj_set_pos(btn, 45, y);
+    lv_obj_set_style_bg_color(btn, lv_color_hex(0x141B3A), LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(btn, LV_OPA_COVER, LV_PART_MAIN);
+    lv_obj_set_style_border_width(btn, 1, LV_PART_MAIN);
+    lv_obj_set_style_border_color(btn, lv_color_hex(0x2A3550), LV_PART_MAIN);
+    lv_obj_set_style_radius(btn, 8, LV_PART_MAIN);
+    lv_obj_set_style_pad_all(btn, 0, LV_PART_MAIN);
+    lv_obj_clear_flag(btn, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_t *lbl = lv_label_create(btn);
+    lv_obj_center(lbl);
+    lv_obj_set_style_text_font(lbl, &elbola_font_14, LV_PART_MAIN);
+    lv_obj_set_style_text_color(lbl, lv_color_hex(0xDDDDDD), LV_PART_MAIN);
+    lv_label_set_text(lbl, text);
+}
+
+/* Rows of a screen: index 0 menu, 1 aparència, 2 background, 3 info wifi,
+ * 4 info dispositiu. Built once in display_manager_init. */
+static void settings_build_rows(void) {
+    static const ui_row_t menu[] = {
+        { 45, 52, 150, 28, ACT_APAR }, { 45, 84, 150, 28, ACT_BG },
+        { 45, 116, 150, 28, ACT_IW }, { 45, 148, 150, 28, ACT_ID },
+        { 45, 180, 150, 28, ACT_EXIT },
+    };
+    static const ui_row_t apar[] = {
+        { 45, 52, 150, 28, ACT_FS_PIXEL }, { 45, 84, 150, 28, ACT_FS_HAL },
+        { 45, 116, 150, 28, ACT_FS_EMOJI }, { 45, 180, 150, 28, ACT_BACK },
+    };
+    static const ui_row_t bg[] = {
+        { 45, 52, 150, 28, ACT_BG_SOLID }, { 45, 84, 150, 28, ACT_BG_RAIN },
+        { 45, 116, 150, 28, ACT_BG_SNOW }, { 45, 148, 150, 28, ACT_BG_FW },
+        { 45, 180, 150, 28, ACT_BACK },
+    };
+    static const ui_row_t back_only[] = { { 45, 180, 150, 28, ACT_BACK } };
+    s_rows[0] = menu; s_row_n[0] = 5;
+    s_rows[1] = apar; s_row_n[1] = 4;
+    s_rows[2] = bg;   s_row_n[2] = 5;
+    s_rows[3] = back_only; s_row_n[3] = 1;
+    s_rows[4] = back_only; s_row_n[4] = 1;
+}
+
+static void settings_screen_title(lv_obj_t *scr, const char *text) {
+    lv_obj_t *t = lv_label_create(scr);
+    lv_obj_set_style_text_font(t, &elbola_font_20, LV_PART_MAIN);
+    lv_obj_set_style_text_color(t, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
+    lv_obj_align(t, LV_ALIGN_TOP_MID, 0, 14);
+    lv_label_set_text(t, text);
+}
+
+static void settings_build_screens(void) {
+    s_set_scr = lv_obj_create(NULL);
+    lv_obj_set_style_bg_color(s_set_scr, lv_color_hex(0x0B1026), LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(s_set_scr, LV_OPA_COVER, LV_PART_MAIN);
+    settings_screen_title(s_set_scr, "Configuració");
+    ui_row(s_set_scr, 52, "Aparença", ACT_NONE);
+    ui_row(s_set_scr, 84, "Background", ACT_NONE);
+    ui_row(s_set_scr, 116, "Info WiFi", ACT_NONE);
+    ui_row(s_set_scr, 148, "Info Dispositiu", ACT_NONE);
+    ui_row(s_set_scr, 180, "Exit", ACT_NONE);
+
+    s_apar_scr = lv_obj_create(NULL);
+    lv_obj_set_style_bg_color(s_apar_scr, lv_color_hex(0x0B1026), LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(s_apar_scr, LV_OPA_COVER, LV_PART_MAIN);
+    settings_screen_title(s_apar_scr, "Aparença");
+    ui_row(s_apar_scr, 52, "Ulls i boca", ACT_NONE);
+    ui_row(s_apar_scr, 84, "HAL (2001)", ACT_NONE);
+    ui_row(s_apar_scr, 116, "Emoticones", ACT_NONE);
+    ui_row(s_apar_scr, 180, "Tornar", ACT_NONE);
+
+    s_bg_scr = lv_obj_create(NULL);
+    lv_obj_set_style_bg_color(s_bg_scr, lv_color_hex(0x0B1026), LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(s_bg_scr, LV_OPA_COVER, LV_PART_MAIN);
+    settings_screen_title(s_bg_scr, "Background");
+    ui_row(s_bg_scr, 52, "Color llis", ACT_NONE);
+    ui_row(s_bg_scr, 84, "Pluja", ACT_NONE);
+    ui_row(s_bg_scr, 116, "Neu", ACT_NONE);
+    ui_row(s_bg_scr, 148, "Focs art.", ACT_NONE);
+    ui_row(s_bg_scr, 180, "Tornar", ACT_NONE);
+
+    s_iw_scr = lv_obj_create(NULL);
+    lv_obj_set_style_bg_color(s_iw_scr, lv_color_hex(0x0B1026), LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(s_iw_scr, LV_OPA_COVER, LV_PART_MAIN);
+    settings_screen_title(s_iw_scr, "Info WiFi");
+    ui_row(s_iw_scr, 180, "Tornar", ACT_NONE);
+
+    s_id_scr = lv_obj_create(NULL);
+    lv_obj_set_style_bg_color(s_id_scr, lv_color_hex(0x0B1026), LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(s_id_scr, LV_OPA_COVER, LV_PART_MAIN);
+    settings_screen_title(s_id_scr, "Dispositiu");
+    ui_row(s_id_scr, 180, "Tornar", ACT_NONE);
+
+    settings_build_rows();
+}
+
+/* Info-screen labels (created once; refreshed on open/tick). */
+static lv_obj_t *s_iw_lbl[5], *s_id_lbl[6];
+
+static void settings_info_labels(void) {
+    static const int iw_y[5] = { 52, 78, 104, 130, 156 };
+    for (int i = 0; i < 5; i++) {
+        s_iw_lbl[i] = lv_label_create(s_iw_scr);
+        lv_obj_set_style_text_font(s_iw_lbl[i], &elbola_font_14, LV_PART_MAIN);
+        lv_obj_set_style_text_color(s_iw_lbl[i], lv_color_hex(0xDDDDDD), LV_PART_MAIN);
+        lv_obj_align(s_iw_lbl[i], LV_ALIGN_TOP_MID, 0, iw_y[i]);
+        lv_label_set_text(s_iw_lbl[i], "—");
+    }
+    static const int id_y[6] = { 52, 78, 104, 130, 156, 182 };
+    for (int i = 0; i < 6; i++) {
+        s_id_lbl[i] = lv_label_create(s_id_scr);
+        lv_obj_set_style_text_font(s_id_lbl[i], &elbola_font_14, LV_PART_MAIN);
+        lv_obj_set_style_text_color(s_id_lbl[i], lv_color_hex(0xDDDDDD), LV_PART_MAIN);
+        lv_obj_align(s_id_lbl[i], LV_ALIGN_TOP_MID, 0, id_y[i]);
+        lv_label_set_text(s_id_lbl[i], "—");
+    }
+}
+
+static void refresh_info_screens(void) {
+    if (s_iw_scr && lv_screen_active() == s_iw_scr) {
+        char ip[16], ssid[32];
+        wifi_manager_get_ip(ip, sizeof(ip));
+        wifi_manager_get_sta_ssid(ssid, sizeof(ssid));
+        elbola_wifi_mode_t mode = wifi_manager_get_mode();
+        bool connected = wifi_manager_is_connected();
+        if (s_iw_lbl[0]) {
+            char b[24];
+            snprintf(b, sizeof(b), "Mode: %s", mode == ELBOLA_WIFI_STA ? "STA" :
+                     mode == ELBOLA_WIFI_AP ? "Hotspot" : "Cap");
+            lv_label_set_text(s_iw_lbl[0], b);
+        }
+        if (s_iw_lbl[1]) lv_label_set_text(s_iw_lbl[1], connected ? "Estat: Connectat" : "Estat: Sense connexió");
+        if (s_iw_lbl[2]) {
+            char b[48];
+            if (mode == ELBOLA_WIFI_AP) wifi_manager_get_ap_ssid(ssid, sizeof(ssid));
+            snprintf(b, sizeof(b), "SSID: %s", ssid[0] ? ssid : "—");
+            lv_label_set_text(s_iw_lbl[2], b);
+        }
+        if (s_iw_lbl[3]) { char b[32]; snprintf(b, sizeof(b), "IP: %s", ip[0] ? ip : "—"); lv_label_set_text(s_iw_lbl[3], b); }
+        if (s_iw_lbl[4]) {
+            char b[24];
+            snprintf(b, sizeof(b), "RSSI: %s", connected ? "x" : "—");
+            if (connected) snprintf(b, sizeof(b), "RSSI: %d dBm", wifi_manager_get_rssi());
+            lv_label_set_text(s_iw_lbl[4], b);
+        }
+    }
+    if (s_id_scr && lv_screen_active() == s_id_scr) {
+        uint8_t mac[6];
+        esp_read_mac(mac, ESP_MAC_WIFI_STA);
+        char ip[16];
+        wifi_manager_get_ip(ip, sizeof(ip));
+        size_t ram_t = heap_caps_get_total_size(MALLOC_CAP_INTERNAL);
+        size_t ram_f = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
+        if (s_id_lbl[0]) { char b[20]; snprintf(b, sizeof(b), "MAC: %02X:%02X:%02X:%02X", mac[0], mac[1], mac[2], mac[3]); lv_label_set_text(s_id_lbl[0], b); }
+        if (s_id_lbl[1]) { char b[24]; snprintf(b, sizeof(b), "%02X:%02X:%02X", mac[3 + 1], mac[4], mac[5]); lv_label_set_text(s_id_lbl[1], b); }
+        if (s_id_lbl[2]) { char b[32]; snprintf(b, sizeof(b), "FW: elbola %s", ota_current_version()); lv_label_set_text(s_id_lbl[2], b); }
+        if (s_id_lbl[3]) { char b[40]; snprintf(b, sizeof(b), "IP: %s", ip[0] ? ip : "—"); lv_label_set_text(s_id_lbl[3], b); }
+        if (s_id_lbl[4]) { char b[48]; snprintf(b, sizeof(b), "RAM: %u/%u KB", (unsigned)((ram_t - ram_f) / 1024), (unsigned)(ram_t / 1024)); lv_label_set_text(s_id_lbl[4], b); }
+        if (s_id_lbl[5]) { char b[48]; snprintf(b, sizeof(b), "PSRAM: %u KB", (unsigned)esp_psram_get_size() / 1024); lv_label_set_text(s_id_lbl[5], b); }
+    }
+}
+
+/* --- Face style application ------------------------------------------- */
+static void emoji_apply(int variant) {
+    s_emoji_variant = variant;
+    if (!s_emoji_face) return;
+    bool glasses = (variant == 1), wink = (variant == 2), surprised = (variant == 3);
+    /* Glasses hide both eyes; wink closes the right eye. */
+    if (glasses) { lv_obj_clear_flag(s_emoji_glasses, LV_OBJ_FLAG_HIDDEN); }
+    else { lv_obj_add_flag(s_emoji_glasses, LV_OBJ_FLAG_HIDDEN); }
+    if (wink) { lv_obj_add_flag(s_emoji_eye_r, LV_OBJ_FLAG_HIDDEN); lv_obj_clear_flag(s_emoji_wink, LV_OBJ_FLAG_HIDDEN); }
+    else { lv_obj_clear_flag(s_emoji_eye_r, LV_OBJ_FLAG_HIDDEN); lv_obj_add_flag(s_emoji_wink, LV_OBJ_FLAG_HIDDEN); }
+    /* Surprised: bigger eyes + O mouth; otherwise dot eyes + V smile. */
+    lv_obj_set_size(s_emoji_eye_l, surprised ? 18 : 14, surprised ? 18 : 14);
+    lv_obj_set_size(s_emoji_eye_r, surprised ? 18 : 14, surprised ? 18 : 14);
+    if (surprised) {
+        for (int i = 0; i < 3; i++) lv_obj_add_flag(s_emoji_mouth_v[i], LV_OBJ_FLAG_HIDDEN);
+        lv_obj_clear_flag(s_emoji_mouth_o, LV_OBJ_FLAG_HIDDEN);
+    } else {
+        lv_obj_add_flag(s_emoji_mouth_o, LV_OBJ_FLAG_HIDDEN);
+        for (int i = 0; i < 3; i++) lv_obj_clear_flag(s_emoji_mouth_v[i], LV_OBJ_FLAG_HIDDEN);
+    }
+}
+
+static void face_style_apply(void) {
+    if (!s_eye_l) return;
+    bool pixel = (s_face_style == FS_PIXEL);
+    if (pixel) {
+        lv_obj_clear_flag(s_eye_l, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_clear_flag(s_eye_r, LV_OBJ_FLAG_HIDDEN);
+        if (s_mouth_box) lv_obj_clear_flag(s_mouth_box, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(s_hal_eye, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(s_hal_ring, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(s_emoji_face, LV_OBJ_FLAG_HIDDEN);
+    } else if (s_face_style == FS_HAL) {
+        lv_obj_add_flag(s_eye_l, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(s_eye_r, LV_OBJ_FLAG_HIDDEN);
+        if (s_mouth_box) lv_obj_add_flag(s_mouth_box, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_clear_flag(s_hal_eye, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_clear_flag(s_hal_ring, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(s_emoji_face, LV_OBJ_FLAG_HIDDEN);
+    } else {
+        lv_obj_add_flag(s_eye_l, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(s_eye_r, LV_OBJ_FLAG_HIDDEN);
+        if (s_mouth_box) lv_obj_add_flag(s_mouth_box, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(s_hal_eye, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(s_hal_ring, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_clear_flag(s_emoji_face, LV_OBJ_FLAG_HIDDEN);
+        emoji_apply(s_emoji_variant);
+    }
+}
+
+/* --- Background particle system ---------------------------------------- */
+static void bg_apply_mode(void) {
+    for (int i = 0; i < BG_N; i++) {
+        if (!s_bg_objs[i]) continue;
+        s_bg[i].on = false;
+        lv_obj_add_flag(s_bg_objs[i], LV_OBJ_FLAG_HIDDEN);
+        if (s_bg_mode == BG_SOLID) continue;
+        lv_obj_clear_flag(s_bg_objs[i], LV_OBJ_FLAG_HIDDEN);
+        lv_obj_set_style_radius(s_bg_objs[i], s_bg_mode == BG_SNOW ? 2 : 1, LV_PART_MAIN);
+        uint32_t col = s_bg_mode == BG_RAIN ? 0x4DA6FF : 0xFFFFFF;
+        lv_obj_set_style_bg_color(s_bg_objs[i], lv_color_hex(col), LV_PART_MAIN);
+        if (s_bg_mode == BG_RAIN) { s_bg[i].x = (int)(esp_random() % 235); s_bg[i].y = -(int)(esp_random() % 240); s_bg[i].vx = 0; s_bg[i].vy = 6 + (int)(esp_random() % 6); }
+        else if (s_bg_mode == BG_SNOW) { s_bg[i].x = (int)(esp_random() % 235); s_bg[i].y = -(int)(esp_random() % 240); s_bg[i].vx = -2 + (int)(esp_random() % 5); s_bg[i].vy = 2 + (int)(esp_random() % 3); }
+        else { s_bg[i].on = false; } /* fireworks: spawn on demand */
+    }
+}
+
+static void bg_update(void) {
+    if (s_bg_mode == BG_SOLID) return;
+    static int fw_tick = 0;
+    if (s_bg_mode == BG_FW) {
+        fw_tick++;
+        if (fw_tick >= 10) { /* new firework every ~1.4 s */
+            fw_tick = 0;
+            int cx = 30 + (int)(esp_random() % 180), cy = 30 + (int)(esp_random() % 150);
+            static const uint32_t cols[] = { 0xFF5252, 0xFFD166, 0x51FF8A, 0x66D9FF, 0xFF9F43, 0xC792EA };
+            uint32_t col = cols[esp_random() % 6];
+            int spawned = 0;
+            for (int i = 0; i < BG_N && spawned < 8; i++) {
+                if (s_bg[i].on) continue;
+                s_bg[i].on = true; s_bg[i].life = 10 + (int)(esp_random() % 6);
+                s_bg[i].x = cx; s_bg[i].y = cy;
+                int ang = (int)(esp_random() % 360);
+                float rad = 3.0f + (float)(esp_random() % 4);
+                s_bg[i].vx = (int)(rad * cosf(ang * 3.14159f / 180.0f));
+                s_bg[i].vy = (int)(rad * sinf(ang * 3.14159f / 180.0f));
+                s_bg[i].col = col; spawned++;
+                lv_obj_set_style_bg_color(s_bg_objs[i], lv_color_hex(col), LV_PART_MAIN);
+            }
+        }
+        for (int i = 0; i < BG_N; i++) {
+            if (!s_bg[i].on) continue;
+            s_bg[i].x += s_bg[i].vx; s_bg[i].y += s_bg[i].vy; s_bg[i].vy += 1; /* gravity */
+            if (--s_bg[i].life <= 0 || s_bg[i].y > 240) {
+                s_bg[i].on = false;
+                lv_obj_add_flag(s_bg_objs[i], LV_OBJ_FLAG_HIDDEN);
+                continue;
+            }
+            lv_obj_set_pos(s_bg_objs[i], s_bg[i].x, s_bg[i].y);
+        }
+        return;
+    }
+    /* Rain / snow: continuous fall with wrap-around. */
+    for (int i = 0; i < BG_N; i++) {
+        if (!s_bg_objs[i]) continue;
+        s_bg[i].x += s_bg[i].vx; s_bg[i].y += s_bg[i].vy;
+        if (s_bg[i].y > 240) { s_bg[i].y = -(int)(esp_random() % 30); s_bg[i].x = (int)(esp_random() % 235); }
+        if (s_bg[i].x < 0) s_bg[i].x = 235;
+        if (s_bg[i].x > 235) s_bg[i].x = 0;
+        lv_obj_set_pos(s_bg_objs[i], s_bg[i].x, s_bg[i].y);
+    }
+}
+
+/* --- Settings navigation ------------------------------------------------ */
+static void settings_open(void) {
+    if (!s_set_scr) return;
+    refresh_info_screens();
+    lv_screen_load(s_set_scr);
+}
+
+static void settings_tap(int x, int y) {
+    lv_obj_t *scr = lv_screen_active();
+    int idx = -1;
+    if (scr == s_set_scr) idx = 0;
+    else if (scr == s_apar_scr) idx = 1;
+    else if (scr == s_bg_scr) idx = 2;
+    else if (scr == s_iw_scr) idx = 3;
+    else if (scr == s_id_scr) idx = 4;
+    if (idx < 0) return;
+    const ui_row_t *rows = s_rows[idx];
+    for (int i = 0; i < s_row_n[idx]; i++) {
+        if (x >= rows[i].x && x < rows[i].x + rows[i].w &&
+            y >= rows[i].y && y < rows[i].y + rows[i].h) {
+            switch (rows[i].act) {
+                case ACT_APAR: lv_screen_load(s_apar_scr); return;
+                case ACT_BG: lv_screen_load(s_bg_scr); return;
+                case ACT_IW: refresh_info_screens(); lv_screen_load(s_iw_scr); return;
+                case ACT_ID: refresh_info_screens(); lv_screen_load(s_id_scr); return;
+                case ACT_EXIT: lv_screen_load(s_main_scr); return;
+                case ACT_BACK: lv_screen_load(s_set_scr); return;
+                case ACT_FS_PIXEL: s_face_style = FS_PIXEL; face_style_apply(); config_store_set_str("ui_face", "pixel"); return;
+                case ACT_FS_HAL: s_face_style = FS_HAL; face_style_apply(); config_store_set_str("ui_face", "hal"); return;
+                case ACT_FS_EMOJI: s_face_style = FS_EMOJI; face_style_apply(); config_store_set_str("ui_face", "emoji"); return;
+                case ACT_BG_SOLID: s_bg_mode = BG_SOLID; bg_apply_mode(); config_store_set_str("ui_bg", "solid"); return;
+                case ACT_BG_RAIN: s_bg_mode = BG_RAIN; bg_apply_mode(); config_store_set_str("ui_bg", "rain"); return;
+                case ACT_BG_SNOW: s_bg_mode = BG_SNOW; bg_apply_mode(); config_store_set_str("ui_bg", "snow"); return;
+                case ACT_BG_FW: s_bg_mode = BG_FW; bg_apply_mode(); config_store_set_str("ui_bg", "fw"); return;
+                default: break;
+            }
+        }
+    }
+}
+
+static void ui_load_saved(void) {
+    char v[16] = "";
+    if (config_store_get_str("ui_face", v, sizeof(v)) == ESP_OK && v[0]) {
+        if (!strcmp(v, "hal")) s_face_style = FS_HAL;
+        else if (!strcmp(v, "emoji")) s_face_style = FS_EMOJI;
+        else s_face_style = FS_PIXEL;
+    }
+    if (config_store_get_str("ui_bg", v, sizeof(v)) == ESP_OK && v[0]) {
+        if (!strcmp(v, "rain")) s_bg_mode = BG_RAIN;
+        else if (!strcmp(v, "snow")) s_bg_mode = BG_SNOW;
+        else if (!strcmp(v, "fw")) s_bg_mode = BG_FW;
+        else s_bg_mode = BG_SOLID;
+    }
+}
+
 static bool obj_hit(lv_obj_t *o, int x, int y) {
     if (!o || lv_obj_has_flag(o, LV_OBJ_FLAG_HIDDEN)) return false;
     int ox = lv_obj_get_x(o), oy = lv_obj_get_y(o);
@@ -408,6 +808,21 @@ static bool obj_hit(lv_obj_t *o, int x, int y) {
 static void on_tap(int x, int y, void *ctx) {
     (void)ctx;
     if (!s_inited) return;
+    /* Settings screens own every tap while they are active. */
+    if (lvgl_port_lock(100)) {
+        lv_obj_t *scr = lv_screen_active();
+        bool in_settings = (scr == s_set_scr || scr == s_apar_scr || scr == s_bg_scr ||
+                            scr == s_iw_scr || scr == s_id_scr);
+        if (in_settings) { settings_tap(x, y); lvgl_port_unlock(); return; }
+        /* Battery widget tap opens the on-device settings. */
+        if (scr == s_main_scr && x >= 174 && x < 228 && y >= 100 && y < 152) {
+            ESP_LOGI(TAG, "Toc: widget bateria -> configuració");
+            settings_open();
+            lvgl_port_unlock();
+            return;
+        }
+        lvgl_port_unlock();
+    }
     /* A tap ON a visible overlay (toast / prompter) only dismisses it: the
      * press is consumed so it does not also start a voice turn. */
     bool on_overlay = false;
@@ -584,6 +999,17 @@ esp_err_t display_manager_init(void) {
     lv_obj_set_style_bg_color(scr, lv_color_hex(0x0B1026), LV_PART_MAIN);
     lv_obj_set_style_bg_opa(scr, LV_OPA_COVER, LV_PART_MAIN);
 
+    /* Background particles first: they stay behind every widget/face. */
+    for (int i = 0; i < BG_N; i++) {
+        s_bg_objs[i] = lv_obj_create(scr);
+        lv_obj_set_size(s_bg_objs[i], 5, 5);
+        lv_obj_set_pos(s_bg_objs[i], -10, -10);
+        lv_obj_set_style_bg_opa(s_bg_objs[i], LV_OPA_COVER, LV_PART_MAIN);
+        lv_obj_set_style_border_width(s_bg_objs[i], 0, LV_PART_MAIN);
+        lv_obj_clear_flag(s_bg_objs[i], LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_add_flag(s_bg_objs[i], LV_OBJ_FLAG_HIDDEN);
+    }
+
     /* Round display (r=120, centre 120,120): everything inside the
      * circle — clock/date centred at top, face centred, widgets at
      * mid-height left/right, teleprompter at bottom. */
@@ -695,6 +1121,7 @@ esp_err_t display_manager_init(void) {
     s_eye_r = eye_parents[1];
 
     lv_obj_t *mouth_box = lv_obj_create(scr);
+    s_mouth_box = mouth_box;
     lv_obj_set_size(mouth_box, 102, 28);
     lv_obj_set_pos(mouth_box, 69, 138);
     lv_obj_set_style_bg_opa(mouth_box, LV_OPA_TRANSP, LV_PART_MAIN);
@@ -711,6 +1138,89 @@ esp_err_t display_manager_init(void) {
         lv_obj_set_style_radius(s_mouth_blocks[i], 2, LV_PART_MAIN);
         lv_obj_clear_flag(s_mouth_blocks[i], LV_OBJ_FLAG_SCROLLABLE);
     }
+
+    /* HAL (2001) eye: single red circle with a dim ring, slow blink. */
+    s_hal_ring = lv_obj_create(scr);
+    lv_obj_set_size(s_hal_ring, 84, 84);
+    lv_obj_set_pos(s_hal_ring, 78, 66);
+    lv_obj_set_style_bg_opa(s_hal_ring, LV_OPA_TRANSP, LV_PART_MAIN);
+    lv_obj_set_style_border_width(s_hal_ring, 3, LV_PART_MAIN);
+    lv_obj_set_style_border_color(s_hal_ring, lv_color_hex(0x7A1F1F), LV_PART_MAIN);
+    lv_obj_set_style_radius(s_hal_ring, LV_RADIUS_CIRCLE, LV_PART_MAIN);
+    lv_obj_clear_flag(s_hal_ring, LV_OBJ_FLAG_SCROLLABLE);
+    s_hal_eye = lv_obj_create(scr);
+    lv_obj_set_size(s_hal_eye, 64, 64);
+    lv_obj_set_pos(s_hal_eye, 88, 76);
+    lv_obj_set_style_bg_color(s_hal_eye, lv_color_hex(0xFF3B30), LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(s_hal_eye, LV_OPA_COVER, LV_PART_MAIN);
+    lv_obj_set_style_border_width(s_hal_eye, 0, LV_PART_MAIN);
+    lv_obj_set_style_radius(s_hal_eye, LV_RADIUS_CIRCLE, LV_PART_MAIN);
+    lv_obj_clear_flag(s_hal_eye, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(s_hal_ring, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(s_hal_eye, LV_OBJ_FLAG_HIDDEN);
+
+    /* Emoji face: yellow disc + eyes + mouths + glasses/wink parts. */
+    s_emoji_face = lv_obj_create(scr);
+    lv_obj_set_size(s_emoji_face, 130, 130);
+    lv_obj_set_pos(s_emoji_face, 55, 62);
+    lv_obj_set_style_bg_color(s_emoji_face, lv_color_hex(0xFFD93D), LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(s_emoji_face, LV_OPA_COVER, LV_PART_MAIN);
+    lv_obj_set_style_border_width(s_emoji_face, 0, LV_PART_MAIN);
+    lv_obj_set_style_radius(s_emoji_face, LV_RADIUS_CIRCLE, LV_PART_MAIN);
+    lv_obj_clear_flag(s_emoji_face, LV_OBJ_FLAG_SCROLLABLE);
+    s_emoji_eye_l = lv_obj_create(s_emoji_face);
+    lv_obj_set_size(s_emoji_eye_l, 14, 14);
+    lv_obj_set_pos(s_emoji_eye_l, 28, 34);
+    lv_obj_set_style_bg_color(s_emoji_eye_l, lv_color_hex(0x1A1A1A), LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(s_emoji_eye_l, LV_OPA_COVER, LV_PART_MAIN);
+    lv_obj_set_style_border_width(s_emoji_eye_l, 0, LV_PART_MAIN);
+    lv_obj_set_style_radius(s_emoji_eye_l, LV_RADIUS_CIRCLE, LV_PART_MAIN);
+    lv_obj_clear_flag(s_emoji_eye_l, LV_OBJ_FLAG_SCROLLABLE);
+    s_emoji_eye_r = lv_obj_create(s_emoji_face);
+    lv_obj_set_size(s_emoji_eye_r, 14, 14);
+    lv_obj_set_pos(s_emoji_eye_r, 88, 34);
+    lv_obj_set_style_bg_color(s_emoji_eye_r, lv_color_hex(0x1A1A1A), LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(s_emoji_eye_r, LV_OPA_COVER, LV_PART_MAIN);
+    lv_obj_set_style_border_width(s_emoji_eye_r, 0, LV_PART_MAIN);
+    lv_obj_set_style_radius(s_emoji_eye_r, LV_RADIUS_CIRCLE, LV_PART_MAIN);
+    lv_obj_clear_flag(s_emoji_eye_r, LV_OBJ_FLAG_SCROLLABLE);
+    /* V-smile: three blocks (left-low, centre-low, right-low). */
+    static const int mv_x[3] = { 38, 58, 78 }, mv_y[3] = { 84, 90, 84 };
+    for (int i = 0; i < 3; i++) {
+        s_emoji_mouth_v[i] = lv_obj_create(s_emoji_face);
+        lv_obj_set_size(s_emoji_mouth_v[i], 14, 7);
+        lv_obj_set_pos(s_emoji_mouth_v[i], mv_x[i], mv_y[i]);
+        lv_obj_set_style_bg_color(s_emoji_mouth_v[i], lv_color_hex(0x1A1A1A), LV_PART_MAIN);
+        lv_obj_set_style_bg_opa(s_emoji_mouth_v[i], LV_OPA_COVER, LV_PART_MAIN);
+        lv_obj_set_style_border_width(s_emoji_mouth_v[i], 0, LV_PART_MAIN);
+        lv_obj_set_style_radius(s_emoji_mouth_v[i], 2, LV_PART_MAIN);
+        lv_obj_clear_flag(s_emoji_mouth_v[i], LV_OBJ_FLAG_SCROLLABLE);
+    }
+    s_emoji_mouth_o = lv_obj_create(s_emoji_face); /* surprised O */
+    lv_obj_set_size(s_emoji_mouth_o, 22, 22);
+    lv_obj_set_pos(s_emoji_mouth_o, 54, 78);
+    lv_obj_set_style_bg_color(s_emoji_mouth_o, lv_color_hex(0x1A1A1A), LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(s_emoji_mouth_o, LV_OPA_COVER, LV_PART_MAIN);
+    lv_obj_set_style_border_width(s_emoji_mouth_o, 0, LV_PART_MAIN);
+    lv_obj_set_style_radius(s_emoji_mouth_o, LV_RADIUS_CIRCLE, LV_PART_MAIN);
+    lv_obj_clear_flag(s_emoji_mouth_o, LV_OBJ_FLAG_SCROLLABLE);
+    s_emoji_glasses = lv_obj_create(s_emoji_face); /* cool bar */
+    lv_obj_set_size(s_emoji_glasses, 100, 18);
+    lv_obj_set_pos(s_emoji_glasses, 15, 32);
+    lv_obj_set_style_bg_color(s_emoji_glasses, lv_color_hex(0x1A1A1A), LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(s_emoji_glasses, LV_OPA_COVER, LV_PART_MAIN);
+    lv_obj_set_style_border_width(s_emoji_glasses, 0, LV_PART_MAIN);
+    lv_obj_set_style_radius(s_emoji_glasses, 4, LV_PART_MAIN);
+    lv_obj_clear_flag(s_emoji_glasses, LV_OBJ_FLAG_SCROLLABLE);
+    s_emoji_wink = lv_obj_create(s_emoji_face); /* closed-eye line */
+    lv_obj_set_size(s_emoji_wink, 16, 5);
+    lv_obj_set_pos(s_emoji_wink, 87, 40);
+    lv_obj_set_style_bg_color(s_emoji_wink, lv_color_hex(0x1A1A1A), LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(s_emoji_wink, LV_OPA_COVER, LV_PART_MAIN);
+    lv_obj_set_style_border_width(s_emoji_wink, 0, LV_PART_MAIN);
+    lv_obj_set_style_radius(s_emoji_wink, 2, LV_PART_MAIN);
+    lv_obj_clear_flag(s_emoji_wink, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(s_emoji_face, LV_OBJ_FLAG_HIDDEN);
 
     /* Teleprompter: dark box with border so the text never blends with
      * the face; swipe up/down scrolls when the text does not fit. */
@@ -800,6 +1310,14 @@ esp_err_t display_manager_init(void) {
         lv_label_set_text(*wd_lbls[i], "—");
     }
 
+    /* On-device settings screens (built once; opened from battery tap or
+     * long BOOT press). */
+    ui_load_saved();
+    settings_build_screens();
+    settings_info_labels();
+    face_style_apply();
+    bg_apply_mode();
+
     apply_face();
     lv_timer_create(anim_timer_cb, 140, NULL);
     lvgl_port_unlock();
@@ -807,6 +1325,7 @@ esp_err_t display_manager_init(void) {
     touch_manager_set_tap_cb(on_tap, NULL);
     touch_manager_set_swipe_cb(on_swipe, NULL);
     button_manager_set_press_cb(display_manager_button_press, NULL);
+    button_manager_set_long_press_cb(display_manager_button_long_press, NULL);
     /* Persistent voice task: allocate its stack now, while internal DRAM
      * is still plentiful (creating it per tap fails later). */
     if (xTaskCreate(voice_turn_task, "voice_touch", 16384, NULL, 4, &s_voice_task) != pdPASS)
