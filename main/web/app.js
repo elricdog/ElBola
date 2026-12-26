@@ -613,7 +613,7 @@ function logColorize(text) {
 
 async function loadLogs() {
   try {
-    const res = await fetch('/api/logs/raw?tail=250');
+    const res = await fetch('/api/logs?raw=1&tail=250');
     if (!res.ok) throw new Error('HTTP ' + res.status);
     logRawCache = await res.text();
     const view = document.getElementById('logView');

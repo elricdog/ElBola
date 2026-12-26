@@ -24,6 +24,19 @@ static int log_ring_vprintf(const char *fmt, va_list args) {
     vsnprintf(tmp, sizeof(tmp), fmt, args);
     size_t n = strlen(tmp);
     while (n && (tmp[n - 1] == '\n' || tmp[n - 1] == '\r')) tmp[--n] = '\0';
+    /* Strip ANSI colour escapes so the web view stays clean text. */
+    char *w = tmp;
+    for (char *r = tmp; *r;) {
+        if ((unsigned char)*r == 0x1B && r[1] == '[') {
+            r += 2;
+            while (*r && !(*r >= 0x40 && *r <= 0x7E)) r++;
+            if (*r) r++;
+            continue;
+        }
+        *w++ = *r++;
+    }
+    *w = '\0';
+    n = strlen(tmp);
     if (xSemaphoreTake(s_mx, pdMS_TO_TICKS(50)) == pdTRUE) {
         strncpy(s_lines[s_head], tmp, LOG_RING_LINE_LEN - 1);
         s_lines[s_head][LOG_RING_LINE_LEN - 1] = '\0';
