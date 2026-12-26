@@ -96,6 +96,14 @@ tr:hover td { background: var(--panel2); }
 #chatForm { display: flex; gap: 8px; margin-top: 12px; }
 #chatForm input { flex: 1; padding: 11px; border-radius: 8px; border: 1px solid var(--border); background: #0d1117; color: var(--text); }
 .chat-actions { display: flex; gap: 8px; align-items: center; margin-top: 10px; flex-wrap: wrap; }
+.chat-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+.chat-head h1 { margin-bottom: 18px; }
+button.ghost { background: transparent; color: var(--muted); border-color: var(--border); }
+button.ghost:hover { color: var(--text); border-color: var(--accent2); }
+.help-panel dl.help-list { margin: 0; display: grid; grid-template-columns: max-content 1fr; gap: 8px 16px; }
+.help-panel dt { font-weight: 700; color: var(--accent2); white-space: nowrap; }
+.help-panel dd { margin: 0; color: var(--muted); font-size: 14px; }
+@media (max-width: 760px) { .help-panel dl.help-list { grid-template-columns: 1fr; gap: 2px 0; } .help-panel dd { margin-bottom: 8px; } }
 @media (max-width: 760px) { .chat-layout { grid-template-columns: 1fr; } }
 @media (max-width: 760px) {
   .layout { grid-template-columns: 1fr; }

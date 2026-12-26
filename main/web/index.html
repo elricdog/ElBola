@@ -37,7 +37,31 @@
 
     <!-- CHAT -->
     <section id="page-chat" class="page">
-      <h1>Xat</h1>
+      <div class="chat-head">
+        <h1>Xat</h1>
+        <button id="btnChatHelp" class="ghost">? Ajuda</button>
+      </div>
+      <div id="chatHelp" class="panel help-panel" hidden>
+        <h2>Com funciona el Xat</h2>
+        <dl class="help-list">
+          <dt>+ Nova</dt>
+          <dd>Crea una conversa nova i la selecciona. Les sessions es comparteixen amb els torns de veu del dispositiu.</dd>
+          <dt>Llista de sessions</dt>
+          <dd>Fes clic sobre una sessió per obrir-la. El botó ✎ canvia el títol i el 🗑 l'esborra (demana confirmació).</dd>
+          <dt>Zona de missatges</dt>
+          <dd>Mostra la conversa activa; la resposta de l'assistent s'escriu en stream mentre el model genera.</dd>
+          <dt>Caixa de text + Enviar</dt>
+          <dd>Envia el text escrit (també amb Enter) al xat de la sessió actual.</dd>
+          <dt>? Llegir última resposta (TTS)</dt>
+          <dd>Sintetitza la darrera resposta amb veu i la sona al navegador d'aquest dispositiu (no a l'ElBola).</dd>
+          <dt>? Parlar amb ElBola</dt>
+          <dd>Grava 6 s amb el micròfon de l'ElBola, transcriu, consulta el model i mostra transcript + resposta al xat.</dd>
+          <dt>? Llegir per l'altaveu del dispositiu</dt>
+          <dd>Reprodueix la darrera resposta pel altaveu físic de l'ElBola.</dd>
+          <dt>Comprovar endpoint</dt>
+          <dd>Pinga l'endpoint LLM/TTS configurat i indica si respon.</dd>
+        </dl>
+      </div>
       <div class="chat-layout">
         <div class="sessions-panel">
           <div class="panel-head">

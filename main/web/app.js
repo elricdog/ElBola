@@ -320,6 +320,12 @@ $('#btnCheckEndpoint').addEventListener('click', async () => {
   } catch (e) { $('#chatStatus').textContent = '✗ Error comprovant l\'endpoint'; }
 });
 
+/* Help panel: explains every control of the Chat page. */
+$('#btnChatHelp').addEventListener('click', () => {
+  const p = $('#chatHelp');
+  p.hidden = !p.hidden;
+});
+
 /* ---------- FITXERS (Fase 4) ---------- */
 let currentFilesPath = '/';
 let editingPath = null;
