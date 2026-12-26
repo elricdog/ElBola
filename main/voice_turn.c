@@ -16,6 +16,11 @@
 
 static const char *TAG = "voice_turn";
 
+/* Last LLM reply of a voice turn (Debug panel: replay via TTS). Kept minimal
+ * here so the committed web_server.c links; the full pipeline fills it. */
+static char s_last_reply[1024] = { 0 };
+const char *voice_turn_last_reply(void) { return s_last_reply; }
+
 /* Sentence pipeline: LLM tokens are split into sentences on the fly; a
  * speaker task synthesizes + plays each sentence while the LLM keeps
  * generating, so voice starts after the first sentence instead of after

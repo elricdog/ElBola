@@ -21,3 +21,7 @@ esp_err_t voice_turn_run(const char *session_id, uint32_t duration_ms, bool vad_
  * by the /api/voice/pipeline test endpoint). session_out receives the id. */
 esp_err_t voice_turn_pipeline(const char *user_text, const char *session_id,
                               char *session_out, size_t session_out_len, char **reply_out);
+
+/* Last LLM reply text received by a voice turn ("" if none yet). Used by the
+ * web Debug panel to replay it through the device speaker via TTS. */
+const char *voice_turn_last_reply(void);
