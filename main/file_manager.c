@@ -61,19 +61,19 @@ esp_err_t fm_list(const char *web_path, fm_entry_t *entries, int *count) {
             size = is_dir ? 0 : (size_t)st.st_size;
             mtime = st.st_mtime;
         }
-        /* SPIFFS/VFS may not answer stat(): fall back to opendir (dirs) and
-         * fopen+ftell (files) so the web list shows real byte sizes. */
-        if (!is_dir && size == 0) {
-            DIR *t = opendir(full);
-            if (t) { closedir(t); is_dir = true; }
-            else {
-                FILE *f = fopen(full, "rb");
-                if (f) {
-                    fseek(f, 0, SEEK_END);
-                    long s = ftell(f);
-                    fclose(f);
-                    if (s > 0) size = (size_t)s;
-                }
+        /* This VFS answers stat() with zeros and opendir() succeeds even on
+         * files, so probe with fopen first: a readable path is a file with a
+         * real byte size; only when it cannot be opened do we test for dir. */
+        if (size == 0 && !is_dir) {
+            FILE *f = fopen(full, "rb");
+            if (f) {
+                fseek(f, 0, SEEK_END);
+                long s = ftell(f);
+                fclose(f);
+                if (s > 0) size = (size_t)s;
+            } else {
+                DIR *t = opendir(full);
+                if (t) { closedir(t); is_dir = true; }
             }
         }
         strncpy(entries[n].name, ent->d_name, sizeof(entries[n].name) - 1);
