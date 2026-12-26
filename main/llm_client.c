@@ -249,7 +249,9 @@ static esp_err_t grow_event_handler(esp_http_client_event_t *evt) {
     return ESP_OK;
 }
 
-esp_err_t llm_tts(const char *text, const char *voice, uint8_t **wav_out, size_t *wav_len) {
+/* One TTS request: synthesizes `text` and appends the PCM to g (g.len keeps
+ * accumulating across calls, used by llm_tts_multi for chunked long texts). */
+static esp_err_t tts_request(const char *text, const char *voice, grow_buf_t *g) {
     elbola_config_t cfg;
     config_store_get(&cfg);
     char url[192];
@@ -265,22 +267,69 @@ esp_err_t llm_tts(const char *text, const char *voice, uint8_t **wav_out, size_t
     cJSON_AddNumberToObject(body, "num_step", cfg.tts_num_step > 0 ? cfg.tts_num_step : 8);
     char *json = cJSON_PrintUnformatted(body);
     cJSON_Delete(body);
-    grow_buf_t g = {0};
+    size_t base = g->len; /* chunks appended so far (llm_tts_multi) */
     esp_err_t err = post_json_purpose(PURPOSE_TTS, url, json, &g);
     if (err != ESP_OK) {
         /* Keep-alive connections go stale on the server side: the first
          * request after an idle period can fail on a dead socket. Retry
-         * once with a fresh connection (post_json_purpose already reset). */
+         * once with a fresh connection, truncating back to `base` so a
+         * partial clip is not duplicated. */
         ESP_LOGW(TAG, "tts: error (%s), reintentem amb connexió nova", esp_err_to_name(err));
-        g.len = 0; /* keep the buffer, restart the accumulation */
+        g->len = base;
         err = post_json_purpose(PURPOSE_TTS, url, json, &g);
     }
     free(json);
-    ESP_LOGI(TAG, "tts: rebuts %u bytes (err=%s)", (unsigned)g.len, esp_err_to_name(err));
+    ESP_LOGI(TAG, "tts: rebuts %u bytes (err=%s)", (unsigned)g->len, esp_err_to_name(err));
     if (err != ESP_OK) {
-        if (g.buf && g.len > 0) ESP_LOGW(TAG, "tts error body: %.*s", (int)(g.len < 300 ? g.len : 300), (char *)g.buf);
-        free(g.buf); return err;
+        if (g->buf && g->len > 0) ESP_LOGW(TAG, "tts error body: %.*s", (int)(g->len < 300 ? g->len : 300), (char *)g->buf);
+        return err;
     }
+    return ESP_OK;
+}
+
+esp_err_t llm_tts(const char *text, const char *voice, uint8_t **wav_out, size_t *wav_len) {
+    grow_buf_t g = {0};
+    esp_err_t err = tts_request(text, voice, &g);
+    if (err != ESP_OK) { free(g.buf); return err; }
+    *wav_out = g.buf;
+    *wav_len = g.len;
+    return ESP_OK;
+}
+
+/* Long texts are synthesized in sentence-sized chunks and the PCM is appended
+ * into one buffer: a single request with a whole paragraph overloads the TTS
+ * endpoint (truncated/garbled audio), while short chunks always succeed. */
+esp_err_t llm_tts_multi(const char *text, const char *voice, uint8_t **wav_out, size_t *wav_len) {
+    if (!text || !*text) return ESP_ERR_INVALID_ARG;
+    grow_buf_t g = {0};
+    esp_err_t err = ESP_OK;
+    const char *p = text;
+    while (*p) {
+        /* End of chunk: sentence punctuation, or hard limit at 240 chars. */
+        size_t n = 0;
+        bool ended = false;
+        while (p[n] && n < 240) {
+            char c = p[n];
+            if ((c == '.' || c == '!' || c == '?' || c == '\n') && n > 1) { ended = true; break; }
+            if ((c == ',' || c == ':' || c == ';') && n >= 60) { ended = true; break; }
+            n++;
+        }
+        if (p[n] == '\0' && !ended) ended = true; /* tail */
+        char chunk[256];
+        size_t clen = n < sizeof(chunk) - 1 ? n : sizeof(chunk) - 1;
+        memcpy(chunk, p, clen);
+        chunk[clen] = '\0';
+        /* Trim leading whitespace of the chunk. */
+        char *c0 = chunk;
+        while (*c0 == ' ' || *c0 == '\n') c0++;
+        if (*c0) {
+            err = tts_request(c0, voice, &g);
+            if (err != ESP_OK) break;
+        }
+        p += n;
+    }
+    free(g.buf);
+    if (err != ESP_OK || !g.len) return err != ESP_OK ? err : ESP_FAIL;
     *wav_out = g.buf;
     *wav_len = g.len;
     return ESP_OK;

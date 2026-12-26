@@ -11,14 +11,14 @@
 #include "audio_manager.h"
 #include "llm_client.h"
 #include "conversation.h"
+#include "config_store.h"
 #include "display_manager.h"
 #include "sd_manager.h"
 
 static const char *TAG = "voice_turn";
 
-/* Last LLM reply of a voice turn (Debug panel: replay via TTS). Kept minimal
- * here so the committed web_server.c links; the full pipeline fills it. */
-static char s_last_reply[1024] = { 0 };
+/* Last LLM reply of a voice turn (Debug panel: replay via TTS). */
+static char s_last_reply[1024] = {0};
 const char *voice_turn_last_reply(void) { return s_last_reply; }
 
 /* Sentence pipeline: LLM tokens are split into sentences on the fly; a
@@ -172,6 +172,14 @@ esp_err_t voice_turn_run(const char *session_id, uint32_t duration_ms, bool vad_
     display_manager_set_recording(false);
     if (err != ESP_OK) { display_manager_set_phase("IDLE"); return err; }
     ESP_LOGI(TAG, "gravat %u bytes, transcrivint...", (unsigned)wav_len);
+    /* DEBUG "La meva Veu": replay exactly what the mic captured so the user
+     * can judge recording quality (level, noise, clipping) before STT. */
+    elbola_config_t dbg_cfg;
+    config_store_get(&dbg_cfg);
+    if (dbg_cfg.debug_my_voice && wav_len > 44) {
+        ESP_LOGI(TAG, "Debug: reproduint la gravació abans de l'STT");
+        audio_manager_play_wav(wav, wav_len);
+    }
     display_manager_set_phase("STT");
     err = llm_transcribe(wav, wav_len, "mic.wav", "ca", out->transcript, sizeof(out->transcript));
     free(wav);
@@ -198,12 +206,12 @@ esp_err_t voice_turn_pipeline(const char *user_text, const char *session_id,
                               char *session_out, size_t session_out_len, char **reply_out) {
     if (!user_text || !*user_text) return ESP_ERR_INVALID_ARG;
     stream_t st = {0};
-    st.reply = heap_caps_malloc(4096, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    st.reply = heap_caps_malloc(16384, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!st.reply) return ESP_ERR_NO_MEM;
-    st.cap = 4096;
+    st.cap = 16384;
     st.reply[0] = '\0';
     speak_ctx_t spk = {0};
-    spk.q = xQueueCreate(16, sizeof(char *));          /* sentences from the LLM */
+    spk.q = xQueueCreate(48, sizeof(char *));          /* sentences from the LLM */
     spk.play_q = xQueueCreate(2, sizeof(wav_item_t));  /* synthesized clips (PSRAM-heavy: keep short) */
     spk.done = xSemaphoreCreateCounting(2, 0);         /* one give per task */
     if (!spk.q || !spk.play_q || !spk.done) { free(st.reply); return ESP_ERR_NO_MEM; }
@@ -245,6 +253,8 @@ esp_err_t voice_turn_pipeline(const char *user_text, const char *session_id,
 
     if (err == ESP_OK && st.len > 0) {
         sd_log("veu resposta (%s): '%s'", session_out ? session_out : "?", st.reply);
+        strncpy(s_last_reply, st.reply, sizeof(s_last_reply) - 1);
+        s_last_reply[sizeof(s_last_reply) - 1] = '\0';
         if (reply_out) *reply_out = strdup(st.reply);
     } else {
         free(st.reply);

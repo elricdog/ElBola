@@ -482,11 +482,30 @@ static esp_err_t handle_tts(httpd_req_t *req) {
     cJSON_Delete(root);
     uint8_t *wav = NULL;
     size_t wav_len = 0;
-    if (llm_tts(text_copy, voice_copy[0] ? voice_copy : NULL, &wav, &wav_len) != ESP_OK)
+    if (llm_tts_multi(text_copy, voice_copy[0] ? voice_copy : NULL, &wav, &wav_len) != ESP_OK)
         return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "TTS fallit");
-    httpd_resp_set_type(req, "audio/wav");
-    esp_err_t err = httpd_resp_send(req, (const char *)wav, wav_len);
+    /* Wrap the raw PCM in a WAV header so browsers can play it. */
+    uint8_t *out = malloc(44 + wav_len);
+    if (!out) { free(wav); return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Sense memòria"); }
+    static const uint32_t rates[1] = { 24000 };
+    memcpy(out, "RIFF", 4);
+    uint32_t riff = 36 + (uint32_t)wav_len; memcpy(out + 4, &riff, 4);
+    memcpy(out + 8, "WAVE", 4);
+    memcpy(out + 12, "fmt ", 4);
+    uint32_t fmt_sz = 16; memcpy(out + 16, &fmt_sz, 4);
+    uint16_t audio_fmt = 1, ch = 1, bits = 16;
+    memcpy(out + 20, &audio_fmt, 2); memcpy(out + 22, &ch, 2);
+    memcpy(out + 24, rates, 4);
+    uint32_t byte_rate = rates[0] * ch * bits / 8; memcpy(out + 28, &byte_rate, 4);
+    uint16_t block_align = ch * bits / 8; memcpy(out + 32, &block_align, 2);
+    memcpy(out + 34, &bits, 2);
+    memcpy(out + 36, "data", 4);
+    uint32_t dsize = (uint32_t)wav_len; memcpy(out + 40, &dsize, 4);
+    memcpy(out + 44, wav, wav_len);
     free(wav);
+    httpd_resp_set_type(req, "audio/wav");
+    esp_err_t err = httpd_resp_send(req, (const char *)out, 44 + wav_len);
+    free(out);
     return err;
 }
 
@@ -662,7 +681,7 @@ static esp_err_t handle_voice_speak(httpd_req_t *req) {
     uint8_t *wav = NULL;
     size_t wav_len = 0;
     display_manager_set_phase("RX");
-    if (llm_tts(text_copy, NULL, &wav, &wav_len) != ESP_OK) {
+    if (llm_tts_multi(text_copy, NULL, &wav, &wav_len) != ESP_OK) {
         display_manager_set_phase("IDLE");
         return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "TTS fallit");
     }
@@ -686,7 +705,7 @@ static void play_async_task(void *arg) {
     uint8_t *wav = NULL;
     size_t wav_len = 0;
     display_manager_set_phase("RX");
-    if (llm_tts(a->text, NULL, &wav, &wav_len) == ESP_OK) {
+    if (llm_tts_multi(a->text, NULL, &wav, &wav_len) == ESP_OK) {
         display_manager_set_face(FACE_SPEAKING);
         display_manager_set_phase("TTS");
         audio_manager_play_pcm(wav, wav_len);

@@ -35,4 +35,8 @@ esp_err_t llm_transcribe(const uint8_t *audio, size_t audio_len, const char *fil
 /* Synthesizes speech; returns WAV bytes in a malloc'd buffer (caller frees). */
 esp_err_t llm_tts(const char *text, const char *voice, uint8_t **wav_out, size_t *wav_len);
 
+/* Long texts: synthesizes in sentence chunks and concatenates the PCM into a
+ * single buffer (caller frees). Avoids overloaded whole-paragraph requests. */
+esp_err_t llm_tts_multi(const char *text, const char *voice, uint8_t **wav_out, size_t *wav_len);
+
 esp_err_t llm_health(bool *ok);
