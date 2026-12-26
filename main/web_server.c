@@ -830,6 +830,36 @@ static esp_err_t handle_files_probe(httpd_req_t *req) {
     DIR *d = opendir(full);
     int r_dir = d != NULL;
     if (d) closedir(d);
+    /* list=1: replay fm_list's exact computation (readdir + built paths) so
+     * we can see which syscall misbehaves inside the listing loop. */
+    char q2[64];
+    httpd_query_key_value(query, "list", q2, sizeof(q2));
+    if (q2[0] == '1') {
+        DIR *rd = opendir(full);
+        char out[1536];
+        int o = snprintf(out, sizeof(out), "{\"walk\":\"%s\",\"entries\":[", full);
+        if (rd) {
+            struct dirent *e;
+            int n = 0;
+            while ((e = readdir(rd)) != NULL && n < 6) {
+                char f2[512];
+                snprintf(f2, sizeof(f2), "%s/%s", full, e->d_name);
+                struct stat s2;
+                int rs = stat(f2, &s2);
+                FILE *ff = fopen(f2, "rb");
+                long fsz = -1;
+                if (ff) { fseek(ff, 0, SEEK_END); fsz = ftell(ff); fclose(ff); }
+                o += snprintf(out + o, sizeof(out) - (size_t)o,
+                              "%s{\"name\":\"%s\",\"stat\":%d,\"size\":%ld,\"fopen\":%ld}",
+                              n ? "," : "", e->d_name, rs, rs == 0 ? (long)s2.st_size : -1, fsz);
+                if (o < 0 || (size_t)o >= sizeof(out) - 64) break;
+                n++;
+            }
+            closedir(rd);
+        }
+        snprintf(out + o, sizeof(out) - (size_t)o, "]}");
+        return send_json(req, out);
+    }
     char buf[640];
     snprintf(buf, sizeof(buf),
              "{\"path\":\"%s\",\"full\":\"%s\",\"stat_ret\":%d,\"mode\":%ld,\"st_size\":%ld,"
