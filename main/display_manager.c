@@ -320,8 +320,10 @@ static void anim_timer_cb(lv_timer_t *timer) {
         if (s_face_style == FS_HAL && s_hal_eye) {
             static unsigned hal_t = 0;
             hal_t++;
+            /* LVGL opacity is 0..255: blink between ~45% and 100%. */
             lv_obj_set_style_bg_opa(s_hal_eye,
-                (lv_opa_t)(70 + 30 * sinf(2.0f * (float)M_PI * hal_t / 40.0f)), LV_PART_MAIN);
+                (lv_opa_t)((0.45f + 0.55f * (sinf(2.0f * (float)M_PI * hal_t / 40.0f) + 1.0f) * 0.5f) * 255.0f),
+                LV_PART_MAIN);
         }
     }
     text_auto_step();
