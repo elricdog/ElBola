@@ -28,6 +28,7 @@ ni relé, ni cap servei intermedi.
 | Servidor MCP | ✅ `POST /mcp` (initialize, tools/list, tools/call) |
 | Plugins iframe | ✅ Descoberta per manifest, pestanyes iframe, pont postMessage ↔ MCP |
 | OTA GitHub | ✅ Comprovació de releases, `esp_https_ota` amb rollback; workflow de build + release a `.github/workflows/build.yml` |
+| Logs via web | ✅ Anell de 256 línies a PSRAM hookat a `esp_log`; pàgina **Logs** amb colors per nivell, auto-refresc, copiar al porta-retalls i descarregar `.log` (`/api/logs`, `/api/logs/raw`, `/api/logs/clear`) |
 | SD (TF) | ⏳ Codi llest (SDMMC 1-bit, fallback SPIFFS); els pins reals de la ranura del BOX estan pendents de l'esquema |
 
 ## Endpoint per defecte
