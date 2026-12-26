@@ -90,7 +90,13 @@ connecta en mode STA i respon a `http://elbola.local/`.
   Bluetooth Classic (auriculars A2DP/HFP requereixen mòdul extern) i LE Audio
   no està suportat a ESP-IDF 5.3/NimBLE.
 
-## Repo
+## Repo i OTA
 
-`https://github.com/elricdog/ElBola` · releases amb `elbola.bin` +
-`version.json` (SHA-256) per a l'OTA.
+`https://github.com/elricdog/ElBola` · releases amb `elbola.bin`,
+`version.json` (SHA-256) i `elbola.bin.sha256`.
+
+Per publicar una versió nova: puja el tag (`git tag v0.3.0 && git push origin
+v0.3.0`) — el workflow `.github/workflows/build.yml` compila el firmware i
+publica la release amb l'asset `elbola.bin`. El dispositiu consulta
+`/api/ota/status` (GitHub latest) i, si hi ha versió nova, s'actualitza amb
+`esp_https_ota` (rollback automàtic si falla).
