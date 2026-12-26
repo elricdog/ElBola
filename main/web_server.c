@@ -105,6 +105,11 @@ static esp_err_t handle_device_info(httpd_req_t *req) {
     cJSON_AddNumberToObject(root, "psram_bytes", (double)psram_total);
     cJSON_AddNumberToObject(root, "psram_free", (double)psram_free);
     cJSON_AddNumberToObject(root, "free_heap", (double)esp_get_free_heap_size());
+    char uif[16] = "", uib[16] = "";
+    config_store_get_str("ui_face", uif, sizeof(uif));
+    config_store_get_str("ui_bg", uib, sizeof(uib));
+    cJSON_AddStringToObject(root, "ui_face", uif);
+    cJSON_AddStringToObject(root, "ui_bg", uib);
     cJSON_AddNumberToObject(root, "min_free_heap", (double)esp_get_minimum_free_heap_size());
 
     /* Sessions stored on the device. */
@@ -158,16 +163,17 @@ static esp_err_t handle_config_get(httpd_req_t *req) {
     config_store_get(&cfg);
     char *name = json_str(cfg.bot_name);
     char *ctx = json_str(cfg.system_context);
-    char buf[1536];
+    char buf[1664];
     snprintf(buf, sizeof(buf),
         "{\"wifi_ssid\":\"%s\",\"endpoint_url\":\"%s\",\"llm_model\":\"%s\","
         "\"stt_model\":\"%s\",\"stt_language\":\"%s\",\"tts_voice\":\"%s\","
-        "\"tts_num_step\":%d,\"boot_greeting\":%s,"
+        "\"tts_num_step\":%d,\"boot_greeting\":%s,\"debug_my_voice\":%s,"
         "\"bot_name\":%s,\"system_context\":%s,"
         "\"api_key_set\":%s}",
         cfg.wifi_ssid, cfg.endpoint_url, cfg.llm_model, cfg.stt_model, cfg.stt_language,
         cfg.tts_voice, cfg.tts_num_step > 0 ? cfg.tts_num_step : 8,
         cfg.boot_greeting ? "true" : "false",
+        cfg.debug_my_voice ? "true" : "false",
         name ? name : "\"\"", ctx ? ctx : "\"\"",
         cfg.api_key[0] ? "true" : "false");
     free(name);
@@ -200,6 +206,7 @@ static esp_err_t handle_config_post(httpd_req_t *req) {
     if (cJSON_IsNumber(item) && item->valueint > 0) cfg.tts_num_step = item->valueint;
     item = cJSON_GetObjectItem(root, "boot_greeting");
     if (cJSON_IsBool(item)) cfg.boot_greeting = cJSON_IsTrue(item);
+    GET_BOOL(debug_my_voice, "debug_my_voice");
     GET_STR(bot_name, "bot_name");
     GET_STR(system_context, "system_context");
     #undef GET_STR
@@ -720,6 +727,25 @@ static esp_err_t handle_voice_speak_async(httpd_req_t *req) {
     return send_json(req, "{\"ok\":true,\"async\":true}");
 }
 
+/* DEBUG: synthesize + play the last LLM reply of a voice turn through the
+ * device speaker (same TTS endpoint as normal replies). */
+static esp_err_t handle_debug_tts_last(httpd_req_t *req) {
+    if (!audio_manager_is_ready())
+        return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Àudio no disponible");
+    const char *txt = voice_turn_last_reply();
+    if (!txt || !*txt)
+        return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Encara no hi ha cap resposta de la LLM");
+    play_async_arg_t *a = heap_caps_malloc(sizeof(*a), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!a) return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Sense memòria");
+    strncpy(a->text, txt, sizeof(a->text) - 1);
+    a->text[sizeof(a->text) - 1] = '\0';
+    if (xTaskCreate(play_async_task, "play_async", 8192, a, 4, NULL) != pdPASS) {
+        free(a);
+        return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "No s'ha pogut crear la tasca");
+    }
+    return send_json(req, "{\"ok\":true,\"async\":true}");
+}
+
 static esp_err_t handle_voice_listen(httpd_req_t *req) {
     if (!audio_manager_is_ready())
         return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Àudio no disponible");
@@ -1085,6 +1111,7 @@ esp_err_t web_server_start(void) {
         { .uri = "/api/touch/tap", .method = HTTP_POST, .handler = handle_touch_tap },
         { .uri = "/api/touch/swipe", .method = HTTP_POST, .handler = handle_touch_swipe },
         { .uri = "/api/voice/pipeline", .method = HTTP_POST, .handler = handle_voice_pipeline },
+        { .uri = "/api/debug/tts_last", .method = HTTP_POST, .handler = handle_debug_tts_last },
         { .uri = "/api/audio/status", .method = HTTP_GET, .handler = handle_audio_status },
         { .uri = "/api/audio/aec", .method = HTTP_POST, .handler = handle_audio_aec },
         { .uri = "/api/display/screenshot", .method = HTTP_GET, .handler = handle_display_screenshot },
