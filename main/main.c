@@ -109,6 +109,7 @@ void app_main(void) {
     log_ring_init(); /* capture boot logs into the RAM ring for the web */
     ESP_LOGI(TAG, "=== ElBola (ESP32-S3, jarvis-ball) ===");
     ESP_ERROR_CHECK(config_store_init());
+    wifi_manager_apply_tz(); /* TZ before anything prints local time */
     ESP_ERROR_CHECK(session_store_init());
     if (led_manager_init() != ESP_OK)
         ESP_LOGW(TAG, "LED d'estat no disponible");

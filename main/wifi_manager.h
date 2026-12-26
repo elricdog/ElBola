@@ -9,6 +9,8 @@ typedef enum {
 } elbola_wifi_mode_t;
 
 esp_err_t wifi_manager_init(void);
+/* Applies the configured POSIX TZ (setenv+tzset) so localtime() is local. */
+void wifi_manager_apply_tz(void);
 esp_err_t wifi_manager_connect_sta(const char *ssid, const char *pass);
 /* Scans for saved networks and connects to the strongest visible one,
  * trying the rest in RSSI order. Falls back to the first saved network

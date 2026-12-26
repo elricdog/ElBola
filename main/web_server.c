@@ -171,13 +171,13 @@ static esp_err_t handle_config_get(httpd_req_t *req) {
         "{\"wifi_ssid\":\"%s\",\"endpoint_url\":\"%s\",\"llm_model\":\"%s\","
         "\"stt_model\":\"%s\",\"stt_language\":\"%s\",\"tts_voice\":\"%s\","
         "\"tts_num_step\":%d,\"boot_greeting\":%s,\"debug_my_voice\":%s,"
-        "\"bot_name\":%s,\"system_context\":%s,"
+        "\"bot_name\":%s,\"system_context\":%s,\"tz\":\"%s\","
         "\"api_key_set\":%s}",
         cfg.wifi_ssid, cfg.endpoint_url, cfg.llm_model, cfg.stt_model, cfg.stt_language,
         cfg.tts_voice, cfg.tts_num_step > 0 ? cfg.tts_num_step : 8,
         cfg.boot_greeting ? "true" : "false",
         cfg.debug_my_voice ? "true" : "false",
-        name ? name : "\"\"", ctx ? ctx : "\"\"",
+        name ? name : "\"\"", ctx ? ctx : "\"\"", cfg.tz,
         cfg.api_key[0] ? "true" : "false");
     free(name);
     free(ctx);
@@ -212,10 +212,12 @@ static esp_err_t handle_config_post(httpd_req_t *req) {
     GET_BOOL(debug_my_voice, "debug_my_voice");
     GET_STR(bot_name, "bot_name");
     GET_STR(system_context, "system_context");
+    GET_STR(tz, "tz");
     #undef GET_STR
     cJSON_Delete(root);
     esp_err_t err = config_store_set(&cfg);
     if (err != ESP_OK) return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "No s'ha pogut guardar");
+    wifi_manager_apply_tz(); /* TZ change takes effect immediately */
     if (wifi_changed && cfg.wifi_ssid[0]) wifi_manager_connect_sta(cfg.wifi_ssid, cfg.wifi_pass);
     return send_json(req, "{\"ok\":true}");
 }

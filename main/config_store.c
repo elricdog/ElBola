@@ -81,12 +81,14 @@ esp_err_t config_store_get(elbola_config_t *cfg) {
     if (nvs_get_u8(h, "dbg_myv", &dbg) == ESP_OK) cfg->debug_my_voice = dbg != 0;
     nvs_get_str_safe(h, "bot_name", cfg->bot_name, sizeof(cfg->bot_name));
     nvs_get_str_safe(h, "sys_context", cfg->system_context, sizeof(cfg->system_context));
+    nvs_get_str_safe(h, "tz", cfg->tz, sizeof(cfg->tz));
     nvs_close(h);
     /* Fall back to defaults for fields left empty by older firmware. */
     if (!cfg->endpoint_url[0]) snprintf(cfg->endpoint_url, sizeof(cfg->endpoint_url), "%s", ELBOLA_DEFAULT_ENDPOINT);
     if (!cfg->llm_model[0]) snprintf(cfg->llm_model, sizeof(cfg->llm_model), "%s", ELBOLA_DEFAULT_LLM_MODEL);
     if (!cfg->stt_model[0]) snprintf(cfg->stt_model, sizeof(cfg->stt_model), "%s", ELBOLA_DEFAULT_STT_MODEL);
     if (!cfg->stt_language[0]) snprintf(cfg->stt_language, sizeof(cfg->stt_language), "%s", ELBOLA_DEFAULT_STT_LANGUAGE);
+    if (!cfg->tz[0]) snprintf(cfg->tz, sizeof(cfg->tz), "%s", ELBOLA_DEFAULT_TZ);
     if (!cfg->tts_voice[0]) snprintf(cfg->tts_voice, sizeof(cfg->tts_voice), "%s", ELBOLA_DEFAULT_TTS_VOICE);
     if (!cfg->bot_name[0]) snprintf(cfg->bot_name, sizeof(cfg->bot_name), "ElBola");
     s_cache = *cfg;
@@ -124,6 +126,7 @@ esp_err_t config_store_set(const elbola_config_t *cfg) {
     nvs_set_u8(h, "dbg_myv", cfg->debug_my_voice ? 1 : 0);
     nvs_set_str(h, "bot_name", cfg->bot_name);
     nvs_set_str(h, "sys_context", cfg->system_context);
+    nvs_set_str(h, "tz", cfg->tz);
     err = nvs_commit(h);
     nvs_close(h);
     if (err == ESP_OK) {

@@ -8,6 +8,7 @@
 #define ELBOLA_DEFAULT_TTS_VOICE "omni-dona"
 #define ELBOLA_DEFAULT_STT_MODEL "whisper-ca-3catparla" /* AINA Catalan-tuned Whisper */
 #define ELBOLA_DEFAULT_STT_LANGUAGE "ca"
+#define ELBOLA_DEFAULT_TZ "CET-1CEST,M3.5.0/2,M10.5.0/3" /* Europe/Madrid, DST auto */
 
 #define ELBOLA_MAX_WIFI_NETWORKS 4
 
@@ -32,6 +33,7 @@ typedef struct {
     bool debug_my_voice;      /* DEBUG: replay the recorded clip through the speaker before STT */
     char bot_name[32];        /* assistant name used in prompts and UI */
     char system_context[512]; /* extra instructions for the LLM */
+    char tz[48];              /* POSIX TZ string (e.g. CET-1CEST,M3.5.0/2,M10.5.0/3) */
 } elbola_config_t;
 
 esp_err_t config_store_init(void);

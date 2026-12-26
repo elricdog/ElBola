@@ -62,6 +62,7 @@ async function loadConfig() {
     botName = c.bot_name || 'ElBola';
     $('#cfgBotName').value = c.bot_name || '';
     $('#cfgSysCtx').value = c.system_context || '';
+    $('#cfgTz').value = c.tz || 'CET-1CEST,M3.5.0/2,M10.5.0/3';
     applyBotName();
   } catch (e) { $('#configMsg').textContent = 'No s\'ha pogut carregar la configuració.'; }
 }
@@ -84,6 +85,7 @@ $('#btnSaveConfig').addEventListener('click', async () => {
     debug_my_voice: $('#cfgDebugMyVoice').checked,
     bot_name: $('#cfgBotName').value.trim() || 'ElBola',
     system_context: $('#cfgSysCtx').value,
+    tz: $('#cfgTz').value.trim() || 'CET-1CEST,M3.5.0/2,M10.5.0/3',
   };
   if ($('#cfgApiKey').value) body.api_key = $('#cfgApiKey').value;
   try {

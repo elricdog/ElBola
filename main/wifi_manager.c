@@ -1,11 +1,21 @@
 #include "wifi_manager.h"
 #include <string.h>
+#include <time.h>
 #include "esp_log.h"
 #include "esp_wifi.h"
 #include "esp_event.h"
 #include "esp_netif.h"
 #include "esp_mac.h"
 #include "esp_sntp.h"
+#include "config_store.h"
+
+/* Applies the configured POSIX TZ so localtime() shows local time (SNTP gives UTC). */
+void wifi_manager_apply_tz(void) {
+    elbola_config_t cfg;
+    config_store_get(&cfg);
+    setenv("TZ", cfg.tz[0] ? cfg.tz : ELBOLA_DEFAULT_TZ, 1);
+    tzset();
+}
 #include "mdns.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -41,6 +51,7 @@ static void on_ip_event(void *arg, esp_event_base_t base, int32_t id, void *data
             esp_sntp_setoperatingmode(SNTP_OPMODE_POLL);
             esp_sntp_setservername(0, "pool.ntp.org");
             esp_sntp_init();
+            wifi_manager_apply_tz(); /* localtime() local once time is UTC */
             ESP_LOGI(TAG, "SNTP iniciat (pool.ntp.org)");
         }
     }
