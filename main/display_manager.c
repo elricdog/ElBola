@@ -29,6 +29,7 @@
 #include "config_store.h"
 #include "esp_mac.h"
 #include "esp_psram.h"
+#include "esp_timer.h"
 #include "ota_manager.h"
 
 static const char *TAG = "display";
@@ -383,7 +384,7 @@ static void refresh_wifi_screen(void) {
     }
     if (s_wd_ip) {
         char buf[32];
-        snprintf(buf, sizeof(buf), "IP: %s", ip[0] ? ip : "—");
+        snprintf(buf, sizeof(buf), "IP: %s", ip[0] ? ip : "-");
         lv_label_set_text(s_wd_ip, buf);
     }
     if (s_wd_rssi) {
@@ -505,7 +506,7 @@ static void settings_build_rows(void) {
         { 45, 116, 150, 28, ACT_BG_SNOW }, { 45, 148, 150, 28, ACT_BG_FW },
         { 45, 180, 150, 28, ACT_BACK },
     };
-    static const ui_row_t back_only[] = { { 45, 180, 150, 28, ACT_BACK } };
+    static const ui_row_t back_only[] = { { 45, 206, 150, 24, ACT_BACK } };
     s_rows[0] = menu; s_row_n[0] = 5;
     s_rows[1] = apar; s_row_n[1] = 4;
     s_rows[2] = bg;   s_row_n[2] = 5;
@@ -570,21 +571,21 @@ static void settings_build_screens(void) {
 static lv_obj_t *s_iw_lbl[5], *s_id_lbl[6];
 
 static void settings_info_labels(void) {
-    static const int iw_y[5] = { 52, 78, 104, 130, 156 };
+    static const int iw_y[5] = { 50, 74, 98, 122, 146 };
     for (int i = 0; i < 5; i++) {
         s_iw_lbl[i] = lv_label_create(s_iw_scr);
-        lv_obj_set_style_text_font(s_iw_lbl[i], &elbola_font_14, LV_PART_MAIN);
+        lv_obj_set_style_text_font(s_iw_lbl[i], &elbola_font_16, LV_PART_MAIN);
         lv_obj_set_style_text_color(s_iw_lbl[i], lv_color_hex(0xDDDDDD), LV_PART_MAIN);
         lv_obj_align(s_iw_lbl[i], LV_ALIGN_TOP_MID, 0, iw_y[i]);
-        lv_label_set_text(s_iw_lbl[i], "—");
+        lv_label_set_text(s_iw_lbl[i], "-");
     }
-    static const int id_y[6] = { 52, 78, 104, 130, 156, 182 };
+    static const int id_y[6] = { 50, 74, 98, 122, 146, 170 };
     for (int i = 0; i < 6; i++) {
         s_id_lbl[i] = lv_label_create(s_id_scr);
-        lv_obj_set_style_text_font(s_id_lbl[i], &elbola_font_14, LV_PART_MAIN);
+        lv_obj_set_style_text_font(s_id_lbl[i], &elbola_font_16, LV_PART_MAIN);
         lv_obj_set_style_text_color(s_id_lbl[i], lv_color_hex(0xDDDDDD), LV_PART_MAIN);
         lv_obj_align(s_id_lbl[i], LV_ALIGN_TOP_MID, 0, id_y[i]);
-        lv_label_set_text(s_id_lbl[i], "—");
+        lv_label_set_text(s_id_lbl[i], "-");
     }
 }
 
@@ -608,7 +609,7 @@ static void refresh_info_screens(void) {
             snprintf(b, sizeof(b), "SSID: %s", ssid[0] ? ssid : "—");
             lv_label_set_text(s_iw_lbl[2], b);
         }
-        if (s_iw_lbl[3]) { char b[32]; snprintf(b, sizeof(b), "IP: %s", ip[0] ? ip : "—"); lv_label_set_text(s_iw_lbl[3], b); }
+        if (s_iw_lbl[3]) { char b[32]; snprintf(b, sizeof(b), "IP: %s", ip[0] ? ip : "-"); lv_label_set_text(s_iw_lbl[3], b); }
         if (s_iw_lbl[4]) {
             char b[24];
             snprintf(b, sizeof(b), "RSSI: %s", connected ? "x" : "—");
@@ -623,10 +624,10 @@ static void refresh_info_screens(void) {
         wifi_manager_get_ip(ip, sizeof(ip));
         size_t ram_t = heap_caps_get_total_size(MALLOC_CAP_INTERNAL);
         size_t ram_f = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
-        if (s_id_lbl[0]) { char b[20]; snprintf(b, sizeof(b), "MAC: %02X:%02X:%02X:%02X", mac[0], mac[1], mac[2], mac[3]); lv_label_set_text(s_id_lbl[0], b); }
-        if (s_id_lbl[1]) { char b[24]; snprintf(b, sizeof(b), "%02X:%02X:%02X", mac[3 + 1], mac[4], mac[5]); lv_label_set_text(s_id_lbl[1], b); }
+        if (s_id_lbl[0]) { char b[24]; snprintf(b, sizeof(b), "MAC: %02X:%02X:%02X:%02X:%02X:%02X", mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]); lv_label_set_text(s_id_lbl[0], b); }
+        if (s_id_lbl[1]) { char b[32]; snprintf(b, sizeof(b), "Uptime: %lld s", (long long)(esp_timer_get_time() / 1000000LL)); lv_label_set_text(s_id_lbl[1], b); }
         if (s_id_lbl[2]) { char b[32]; snprintf(b, sizeof(b), "FW: elbola %s", ota_current_version()); lv_label_set_text(s_id_lbl[2], b); }
-        if (s_id_lbl[3]) { char b[40]; snprintf(b, sizeof(b), "IP: %s", ip[0] ? ip : "—"); lv_label_set_text(s_id_lbl[3], b); }
+        if (s_id_lbl[3]) { char b[40]; snprintf(b, sizeof(b), "IP: %s", ip[0] ? ip : "-"); lv_label_set_text(s_id_lbl[3], b); }
         if (s_id_lbl[4]) { char b[48]; snprintf(b, sizeof(b), "RAM: %u/%u KB", (unsigned)((ram_t - ram_f) / 1024), (unsigned)(ram_t / 1024)); lv_label_set_text(s_id_lbl[4], b); }
         if (s_id_lbl[5]) { char b[48]; snprintf(b, sizeof(b), "PSRAM: %u KB", (unsigned)esp_psram_get_size() / 1024); lv_label_set_text(s_id_lbl[5], b); }
     }
@@ -768,8 +769,8 @@ static void settings_tap(int x, int y) {
             switch (rows[i].act) {
                 case ACT_APAR: lv_screen_load(s_apar_scr); return;
                 case ACT_BG: lv_screen_load(s_bg_scr); return;
-                case ACT_IW: refresh_info_screens(); lv_screen_load(s_iw_scr); return;
-                case ACT_ID: refresh_info_screens(); lv_screen_load(s_id_scr); return;
+                case ACT_IW: lv_screen_load(s_iw_scr); refresh_info_screens(); return;
+                case ACT_ID: lv_screen_load(s_id_scr); refresh_info_screens(); return;
                 case ACT_EXIT: lv_screen_load(s_main_scr); return;
                 case ACT_BACK: lv_screen_load(s_set_scr); return;
                 case ACT_FS_PIXEL: s_face_style = FS_PIXEL; face_style_apply(); config_store_set_str("ui_face", "pixel"); return;
@@ -1553,5 +1554,7 @@ void display_manager_tick(void) {
     update_wifi_widget(wifi_manager_get_rssi(), wifi_manager_is_connected());
     if (pct >= 0) update_battery_widget(pct, charging);
     if (s_wifi_scr && lv_screen_active() == s_wifi_scr) refresh_wifi_screen();
+    if ((s_iw_scr && lv_screen_active() == s_iw_scr) ||
+        (s_id_scr && lv_screen_active() == s_id_scr)) refresh_info_screens();
     lvgl_port_unlock();
 }
