@@ -15,7 +15,7 @@ ni relé, ni cap servei intermedi.
 |---|---|
 | Web embeguda | ✅ Hotspot + STA + mDNS (`elbola.local`), tauler, xat, fitxers, plugins i configuració |
 | WiFi múltiple | ✅ Fins a 4 xarxes guardades a NVS, escaneig proper, auto-connexió a la més forta visible, combobox a la web (funciona des del hotspot i des de WiFi) |
-| Xat + LLM | ✅ Streaming SSE, sessions persistents, function-calling (estat del dispositiu, fitxers, plugins) |
+| Xat + LLM | ✅ Streaming SSE, sessions persistents, function-calling (estat del dispositiu, fitxers, plugins); panell **Ajuda** desplegable que explica cada control i apartat de la pàgina |
 | Veu (full-duplex) | ✅ ES8311 + I2S 24 kHz mono: gravació → STT → xat → TTS, VAD amb parada per silenci, barge-in per energia, AEC adaptable amb interruptor (`/api/audio/aec`) |
 | Veu des del maquinari | ✅ Botó BOOT i tàctil CST816D: toc curt = torn de veu, segon toc = atura, mentre parla = atura la reproducció |
 | Pantalla | ✅ Cara pixel-robot reactiva (ulls, pupil·les, boca), rellotge + data (SNTP), widget WiFi (barres + dBm) i widget bateria (barres, colors, càrrega) |
