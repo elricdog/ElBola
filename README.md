@@ -19,6 +19,8 @@ ni relé, ni cap servei intermedi.
 | Veu (full-duplex) | ✅ ES8311 + I2S 24 kHz mono: gravació → STT → xat → TTS, VAD amb parada per silenci, barge-in per energia, AEC adaptable amb interruptor (`/api/audio/aec`) |
 | Veu des del maquinari | ✅ Botó BOOT i tàctil CST816D: toc curt = torn de veu, segon toc = atura, mentre parla = atura la reproducció |
 | Pantalla | ✅ Cara pixel-robot reactiva (ulls, pupil·les, boca), rellotge + data (SNTP), widget WiFi (barres + dBm) i widget bateria (barres, colors, càrrega) |
+| Micro-expressions Idle | ✅ Pampallada simple/doble, guiñada, entremig, mirada i somriure breu amb temps aleatoris |
+| LED d'estat | ✅ LED GPIO48 amb patrons PWM per estat: respiració (idle), pols ràpid (escoltant), radar (pensant), brillantor variable (parlant) |
 | Teleprompter | ✅ Text reconegut i parlat a la pantalla |
 | Bateria | ✅ ADC amb mitjana de 16 mostres + EMA + calibració eFuse + corba Li-ion (estable, sense oscil·lacions) |
 | Gestor de fitxers | ✅ CRUD, editor, vista prèvia, pujada, tools LLM (spi `webdata`) |
