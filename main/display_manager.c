@@ -49,6 +49,8 @@ static lv_obj_t *s_set_scr = NULL, *s_apar_scr = NULL, *s_bg_scr = NULL;
 static lv_obj_t *s_iw_scr = NULL, *s_id_scr = NULL;
 static const ui_row_t *s_rows[5]; /* per screen: menu, apar, bg, iw, id */
 static int s_row_n[5];
+static lv_obj_t *s_set_btn[5][6], *s_set_lbl[5][6]; /* row widgets for highlight */
+static int s_set_n[5] = { 0 };
 
 /* Face-style objects (HAL eye + emoji face). */
 static lv_obj_t *s_mouth_box = NULL;
@@ -471,7 +473,7 @@ void display_manager_button_long_press(void *ctx) {
  * Opened by tapping the battery widget or long-pressing BOOT. Menus are
  * row-based (tap a row); everything fits inside the round 240x240 panel. */
 
-static void ui_row(lv_obj_t *scr, int y, const char *text, int act) {
+static void ui_row(lv_obj_t *scr, int scr_idx, int y, const char *text, int act) {
     lv_obj_t *btn = lv_obj_create(scr);
     lv_obj_set_size(btn, 150, 28);
     lv_obj_set_pos(btn, 45, y);
@@ -487,6 +489,31 @@ static void ui_row(lv_obj_t *scr, int y, const char *text, int act) {
     lv_obj_set_style_text_font(lbl, &elbola_font_14, LV_PART_MAIN);
     lv_obj_set_style_text_color(lbl, lv_color_hex(0xDDDDDD), LV_PART_MAIN);
     lv_label_set_text(lbl, text);
+    if (scr_idx >= 0 && scr_idx < 5 && s_set_n[scr_idx] < 6) {
+        s_set_btn[scr_idx][s_set_n[scr_idx]] = btn;
+        s_set_lbl[scr_idx][s_set_n[scr_idx]] = lbl;
+        s_set_n[scr_idx]++;
+    }
+}
+
+/* Highlight the row matching the active face style / background mode. */
+static void settings_mark_selected(void) {
+    static const int fs_act[3] = { ACT_FS_PIXEL, ACT_FS_HAL, ACT_FS_EMOJI };
+    static const int bg_act[4] = { ACT_BG_SOLID, ACT_BG_RAIN, ACT_BG_SNOW, ACT_BG_FW };
+    for (int i = 0; i < s_set_n[1]; i++) {
+        bool sel = false;
+        for (int k = 0; k < 3; k++) if (s_rows[1][i].act == fs_act[(int)s_face_style]) sel = true;
+        lv_obj_set_style_border_color(s_set_btn[1][i], sel ? lv_color_hex(0x51FF8A) : lv_color_hex(0x2A3550), LV_PART_MAIN);
+        lv_obj_set_style_bg_color(s_set_btn[1][i], sel ? lv_color_hex(0x17352A) : lv_color_hex(0x141B3A), LV_PART_MAIN);
+        lv_obj_set_style_text_color(s_set_lbl[1][i], sel ? lv_color_hex(0x51FF8A) : lv_color_hex(0xDDDDDD), LV_PART_MAIN);
+    }
+    for (int i = 0; i < s_set_n[2]; i++) {
+        bool sel = false;
+        for (int k = 0; k < 4; k++) if (s_rows[2][i].act == bg_act[(int)s_bg_mode]) sel = true;
+        lv_obj_set_style_border_color(s_set_btn[2][i], sel ? lv_color_hex(0x51FF8A) : lv_color_hex(0x2A3550), LV_PART_MAIN);
+        lv_obj_set_style_bg_color(s_set_btn[2][i], sel ? lv_color_hex(0x17352A) : lv_color_hex(0x141B3A), LV_PART_MAIN);
+        lv_obj_set_style_text_color(s_set_lbl[2][i], sel ? lv_color_hex(0x51FF8A) : lv_color_hex(0xDDDDDD), LV_PART_MAIN);
+    }
 }
 
 /* Rows of a screen: index 0 menu, 1 aparència, 2 background, 3 info wifi,
@@ -527,44 +554,45 @@ static void settings_build_screens(void) {
     lv_obj_set_style_bg_color(s_set_scr, lv_color_hex(0x0B1026), LV_PART_MAIN);
     lv_obj_set_style_bg_opa(s_set_scr, LV_OPA_COVER, LV_PART_MAIN);
     settings_screen_title(s_set_scr, "Configuració");
-    ui_row(s_set_scr, 52, "Aparença", ACT_NONE);
-    ui_row(s_set_scr, 84, "Background", ACT_NONE);
-    ui_row(s_set_scr, 116, "Info WiFi", ACT_NONE);
-    ui_row(s_set_scr, 148, "Info Dispositiu", ACT_NONE);
-    ui_row(s_set_scr, 180, "Exit", ACT_NONE);
+    ui_row(s_set_scr, 0, 52, "Aparença", ACT_NONE);
+    ui_row(s_set_scr, 0, 84, "Background", ACT_NONE);
+    ui_row(s_set_scr, 0, 116, "Info WiFi", ACT_NONE);
+    ui_row(s_set_scr, 0, 148, "Info Dispositiu", ACT_NONE);
+    ui_row(s_set_scr, 0, 180, "Exit", ACT_NONE);
 
     s_apar_scr = lv_obj_create(NULL);
     lv_obj_set_style_bg_color(s_apar_scr, lv_color_hex(0x0B1026), LV_PART_MAIN);
     lv_obj_set_style_bg_opa(s_apar_scr, LV_OPA_COVER, LV_PART_MAIN);
     settings_screen_title(s_apar_scr, "Aparença");
-    ui_row(s_apar_scr, 52, "Ulls i boca", ACT_NONE);
-    ui_row(s_apar_scr, 84, "HAL (2001)", ACT_NONE);
-    ui_row(s_apar_scr, 116, "Emoticones", ACT_NONE);
-    ui_row(s_apar_scr, 180, "Tornar", ACT_NONE);
+    ui_row(s_apar_scr, 1, 52, "Ulls i boca", ACT_NONE);
+    ui_row(s_apar_scr, 1, 84, "HAL (2001)", ACT_NONE);
+    ui_row(s_apar_scr, 1, 116, "Emoticones", ACT_NONE);
+    ui_row(s_apar_scr, 1, 180, "Tornar", ACT_NONE);
 
     s_bg_scr = lv_obj_create(NULL);
     lv_obj_set_style_bg_color(s_bg_scr, lv_color_hex(0x0B1026), LV_PART_MAIN);
     lv_obj_set_style_bg_opa(s_bg_scr, LV_OPA_COVER, LV_PART_MAIN);
     settings_screen_title(s_bg_scr, "Background");
-    ui_row(s_bg_scr, 52, "Color llis", ACT_NONE);
-    ui_row(s_bg_scr, 84, "Pluja", ACT_NONE);
-    ui_row(s_bg_scr, 116, "Neu", ACT_NONE);
-    ui_row(s_bg_scr, 148, "Focs art.", ACT_NONE);
-    ui_row(s_bg_scr, 180, "Tornar", ACT_NONE);
+    ui_row(s_bg_scr, 2, 52, "Color llis", ACT_NONE);
+    ui_row(s_bg_scr, 2, 84, "Pluja", ACT_NONE);
+    ui_row(s_bg_scr, 2, 116, "Neu", ACT_NONE);
+    ui_row(s_bg_scr, 2, 148, "Focs art.", ACT_NONE);
+    ui_row(s_bg_scr, 2, 180, "Tornar", ACT_NONE);
 
     s_iw_scr = lv_obj_create(NULL);
     lv_obj_set_style_bg_color(s_iw_scr, lv_color_hex(0x0B1026), LV_PART_MAIN);
     lv_obj_set_style_bg_opa(s_iw_scr, LV_OPA_COVER, LV_PART_MAIN);
     settings_screen_title(s_iw_scr, "Info WiFi");
-    ui_row(s_iw_scr, 180, "Tornar", ACT_NONE);
+    ui_row(s_iw_scr, 3, 180, "Tornar", ACT_NONE);
 
     s_id_scr = lv_obj_create(NULL);
     lv_obj_set_style_bg_color(s_id_scr, lv_color_hex(0x0B1026), LV_PART_MAIN);
     lv_obj_set_style_bg_opa(s_id_scr, LV_OPA_COVER, LV_PART_MAIN);
     settings_screen_title(s_id_scr, "Dispositiu");
-    ui_row(s_id_scr, 180, "Tornar", ACT_NONE);
+    ui_row(s_id_scr, 4, 180, "Tornar", ACT_NONE);
 
     settings_build_rows();
+    settings_mark_selected();
 }
 
 /* Info-screen labels (created once; refreshed on open/tick). */
@@ -767,19 +795,19 @@ static void settings_tap(int x, int y) {
         if (x >= rows[i].x && x < rows[i].x + rows[i].w &&
             y >= rows[i].y && y < rows[i].y + rows[i].h) {
             switch (rows[i].act) {
-                case ACT_APAR: lv_screen_load(s_apar_scr); return;
-                case ACT_BG: lv_screen_load(s_bg_scr); return;
+                case ACT_APAR: settings_mark_selected(); lv_screen_load(s_apar_scr); return;
+                case ACT_BG: settings_mark_selected(); lv_screen_load(s_bg_scr); return;
                 case ACT_IW: lv_screen_load(s_iw_scr); refresh_info_screens(); return;
                 case ACT_ID: lv_screen_load(s_id_scr); refresh_info_screens(); return;
                 case ACT_EXIT: lv_screen_load(s_main_scr); return;
                 case ACT_BACK: lv_screen_load(s_set_scr); return;
-                case ACT_FS_PIXEL: s_face_style = FS_PIXEL; face_style_apply(); config_store_set_str("ui_face", "pixel"); return;
-                case ACT_FS_HAL: s_face_style = FS_HAL; face_style_apply(); config_store_set_str("ui_face", "hal"); return;
-                case ACT_FS_EMOJI: s_face_style = FS_EMOJI; face_style_apply(); config_store_set_str("ui_face", "emoji"); return;
-                case ACT_BG_SOLID: s_bg_mode = BG_SOLID; bg_apply_mode(); config_store_set_str("ui_bg", "solid"); return;
-                case ACT_BG_RAIN: s_bg_mode = BG_RAIN; bg_apply_mode(); config_store_set_str("ui_bg", "rain"); return;
-                case ACT_BG_SNOW: s_bg_mode = BG_SNOW; bg_apply_mode(); config_store_set_str("ui_bg", "snow"); return;
-                case ACT_BG_FW: s_bg_mode = BG_FW; bg_apply_mode(); config_store_set_str("ui_bg", "fw"); return;
+                case ACT_FS_PIXEL: s_face_style = FS_PIXEL; face_style_apply(); config_store_set_str("ui_face", "pixel"); settings_mark_selected(); return;
+                case ACT_FS_HAL: s_face_style = FS_HAL; face_style_apply(); config_store_set_str("ui_face", "hal"); settings_mark_selected(); return;
+                case ACT_FS_EMOJI: s_face_style = FS_EMOJI; face_style_apply(); config_store_set_str("ui_face", "emoji"); settings_mark_selected(); return;
+                case ACT_BG_SOLID: s_bg_mode = BG_SOLID; bg_apply_mode(); config_store_set_str("ui_bg", "solid"); settings_mark_selected(); return;
+                case ACT_BG_RAIN: s_bg_mode = BG_RAIN; bg_apply_mode(); config_store_set_str("ui_bg", "rain"); settings_mark_selected(); return;
+                case ACT_BG_SNOW: s_bg_mode = BG_SNOW; bg_apply_mode(); config_store_set_str("ui_bg", "snow"); settings_mark_selected(); return;
+                case ACT_BG_FW: s_bg_mode = BG_FW; bg_apply_mode(); config_store_set_str("ui_bg", "fw"); settings_mark_selected(); return;
                 default: break;
             }
         }
