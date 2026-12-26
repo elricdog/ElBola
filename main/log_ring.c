@@ -11,40 +11,37 @@ static char (*s_lines)[LOG_RING_LINE_LEN];
 static SemaphoreHandle_t s_mx;
 static int s_head;            /* next write slot */
 static size_t s_count;        /* lines stored (<= LOG_RING_LINES) */
-static vprintf_like_t s_prev; /* previous esp_log output (UART) */
 
 static int log_ring_vprintf(const char *fmt, va_list args);
+
+/* Hook: store a copy of the formatted line, then echo it to stdout. We must
+ * NOT call the previous esp_log output from here: IDF holds its internal log
+ * lock while invoking the vprintf-like hook, so re-entering it deadlocks and
+ * the task watchdog resets (boot loop). fwrite to stdout bypasses that lock. */
+static int log_ring_vprintf(const char *fmt, va_list args) {
+    if (!s_lines || !s_mx) return 0;
+    char tmp[512];
+    vsnprintf(tmp, sizeof(tmp), fmt, args);
+    size_t n = strlen(tmp);
+    while (n && (tmp[n - 1] == '\n' || tmp[n - 1] == '\r')) tmp[--n] = '\0';
+    if (xSemaphoreTake(s_mx, pdMS_TO_TICKS(50)) == pdTRUE) {
+        strncpy(s_lines[s_head], tmp, LOG_RING_LINE_LEN - 1);
+        s_lines[s_head][LOG_RING_LINE_LEN - 1] = '\0';
+        s_head = (s_head + 1) % LOG_RING_LINES;
+        if (s_count < LOG_RING_LINES) s_count++;
+        xSemaphoreGive(s_mx);
+    }
+    fwrite(tmp, 1, n, stdout);
+    fputc('\n', stdout);
+    return (int)n;
+}
 
 void log_ring_init(void) {
     if (s_lines) return;
     s_lines = heap_caps_calloc(LOG_RING_LINES, LOG_RING_LINE_LEN, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!s_lines) { ESP_LOGE("log_ring", "sense PSRAM per l'anell de logs"); return; }
     s_mx = xSemaphoreCreateMutex();
-    s_prev = esp_log_set_vprintf(log_ring_vprintf);
-}
-
-/* Hook: store a copy of the formatted line, then forward to the old output. */
-static int log_ring_vprintf(const char *fmt, va_list args) {
-    if (s_lines && s_mx) {
-        char tmp[LOG_RING_LINE_LEN];
-        vsnprintf(tmp, sizeof(tmp), fmt, args);
-        tmp[sizeof(tmp) - 1] = '\0';
-        /* Strip the trailing newline so lines stay clean in the ring. */
-        size_t n = strlen(tmp);
-        while (n && (tmp[n - 1] == '\n' || tmp[n - 1] == '\r')) tmp[--n] = '\0';
-        if (xSemaphoreTake(s_mx, pdMS_TO_TICKS(50)) == pdTRUE) {
-            strncpy(s_lines[s_head], tmp, LOG_RING_LINE_LEN - 1);
-            s_lines[s_head][LOG_RING_LINE_LEN - 1] = '\0';
-            s_head = (s_head + 1) % LOG_RING_LINES;
-            if (s_count < LOG_RING_LINES) s_count++;
-            xSemaphoreGive(s_mx);
-        }
-    }
-    va_list copy;
-    va_copy(copy, args);
-    int r = s_prev ? s_prev(fmt, copy) : 0;
-    va_end(copy);
-    return r;
+    esp_log_set_vprintf(log_ring_vprintf); /* replaces IDF output; we echo ourselves */
 }
 
 int log_ring_snapshot(char (*out)[LOG_RING_LINE_LEN], int max) {
