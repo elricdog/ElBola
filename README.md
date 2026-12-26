@@ -21,6 +21,7 @@ ni relé, ni cap servei intermedi.
 | Pantalla | ✅ Cara pixel-robot reactiva (ulls, pupil·les, boca), rellotge + data (SNTP), widget WiFi (barres + dBm) i widget bateria (barres, colors, càrrega) |
 | Micro-expressions Idle | ✅ Pampallada simple/doble, guiñada, entremig, mirada i somriure breu amb temps aleatoris |
 | LED d'estat | ✅ LED GPIO48 amb patrons PWM per estat: respiració (idle), pols ràpid (escoltant), radar (pensant), brillantor variable (parlant) |
+| Configuració al dispositiu | ✅ Toc al widget de bateria o pulsació llarga de BOOT: Aparença (pixel / ull HAL / emoticones), Background (llis / pluja / neu / focs), Info WiFi, Info Dispositiu; preferències a NVS |
 | Teleprompter | ✅ Text reconegut i parlat a la pantalla |
 | Bateria | ✅ ADC amb mitjana de 16 mostres + EMA + calibració eFuse + corba Li-ion (estable, sense oscil·lacions) |
 | Gestor de fitxers | ✅ CRUD, editor, vista prèvia, pujada, tools LLM (spi `webdata`) |
