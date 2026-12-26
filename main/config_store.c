@@ -77,6 +77,8 @@ esp_err_t config_store_get(elbola_config_t *cfg) {
     if (nvs_get_i32(h, "tts_steps", &steps) == ESP_OK && steps > 0) cfg->tts_num_step = steps;
     uint8_t greet = 0;
     if (nvs_get_u8(h, "greet_boot", &greet) == ESP_OK) cfg->boot_greeting = greet != 0;
+    uint8_t dbg = 0;
+    if (nvs_get_u8(h, "dbg_myv", &dbg) == ESP_OK) cfg->debug_my_voice = dbg != 0;
     nvs_get_str_safe(h, "bot_name", cfg->bot_name, sizeof(cfg->bot_name));
     nvs_get_str_safe(h, "sys_context", cfg->system_context, sizeof(cfg->system_context));
     nvs_close(h);
@@ -119,6 +121,7 @@ esp_err_t config_store_set(const elbola_config_t *cfg) {
     nvs_set_str(h, "tts_voice", cfg->tts_voice);
     nvs_set_i32(h, "tts_steps", cfg->tts_num_step > 0 ? cfg->tts_num_step : 8);
     nvs_set_u8(h, "greet_boot", cfg->boot_greeting ? 1 : 0);
+    nvs_set_u8(h, "dbg_myv", cfg->debug_my_voice ? 1 : 0);
     nvs_set_str(h, "bot_name", cfg->bot_name);
     nvs_set_str(h, "sys_context", cfg->system_context);
     err = nvs_commit(h);

@@ -29,6 +29,7 @@ typedef struct {
     char tts_voice[48];
     int tts_num_step;         /* OmniVoice diffusion steps (latency vs quality) */
     bool boot_greeting;       /* speak a self-introduction at boot (off by default) */
+    bool debug_my_voice;      /* DEBUG: replay the recorded clip through the speaker before STT */
     char bot_name[32];        /* assistant name used in prompts and UI */
     char system_context[512]; /* extra instructions for the LLM */
 } elbola_config_t;
